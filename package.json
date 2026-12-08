@@ -75,7 +75,7 @@
           ]
         }
       ],
-      "icon": "assets/icon.png",
+      "icon": "assets/icon.ico",
       "requestedExecutionLevel": "asInvoker",
       "verifyUpdateCodeSignature": false
     },
@@ -87,8 +87,8 @@
       "shortcutName": "ElderPNG",
       "uninstallDisplayName": "ElderPNG",
       "license": "build/license.txt",
-      "installerIcon": "assets/icon.png",
-      "uninstallerIcon": "assets/icon.png",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
       "include": "build/installer.nsh"
     },
     "portable": {
