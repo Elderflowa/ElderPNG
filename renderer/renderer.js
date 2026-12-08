@@ -1,5 +1,4 @@
 // ElderPNG Renderer Process
-import { api } from './api.js';
 
 // State
 let characters = [];
@@ -55,10 +54,12 @@ const titleBar = document.getElementById('titleBar');
 document.addEventListener('DOMContentLoaded', async () => {
   await loadSettings();
   await loadCharacters();
-  setupEventListeners();
   setupWindowControls();
   updateOverlayUrl();
 });
+
+// Get API from preload
+const api = window.api;
 
 // Load settings from main
 async function loadSettings() {
@@ -204,39 +205,10 @@ importModal.addEventListener('click', (e) => {
   if (e.target === importModal) closeImportModal();
 });
 
-// Browse for folder
+// Browse for folder using preload API
 browseBtn.addEventListener('click', async () => {
-  // We need to use the main process to open folder dialog
-  const result = await api.setSetting('__browse_folder__', true);
-  // The actual folder selection will come via a custom event
-});
-
-// We'll handle folder selection via a custom IPC
-// For now, let's add a listener for the folder selection
-window.addEventListener('message', async (event) => {
-  if (event.data.type === 'folder-selected') {
-    sourcePath.value = event.data.path;
-    if (!characterName.value) {
-      characterName.value = event.data.path.split('\\').pop().split('/').pop();
-    }
-    if (!folderName.value) {
-      folderName.value = event.data.path.split('\\').pop().split('/').pop();
-    }
-    importHint.textContent = 'Ready to import. Review settings and click "Copy into Library".';
-    importHint.style.color = 'var(--success)';
-    importConfirm.disabled = false;
-  }
-});
-
-// Actually, we need to use the main process dialog
-// Let's use the preload API to request folder selection
-browseBtn.addEventListener('click', async () => {
-  // We'll send a message to main to open dialog
-  // For now, use a workaround - we'll implement this in the main process IPC
-  // The preload doesn't expose dialog, so we need to add it
   try {
-    // This will be handled by a custom IPC we'll add
-    const result = await window.electronAPI?.selectFolder?.();
+    const result = await api.selectFolder();
     if (result) {
       sourcePath.value = result;
       if (!characterName.value) {
@@ -254,8 +226,6 @@ browseBtn.addEventListener('click', async () => {
   }
 });
 
-// We need to add the selectFolder to preload. Let me do that by updating the preload.
-// For now, let's add a simple IPC call
 importConfirm.addEventListener('click', async () => {
   if (!sourcePath.value) return;
 
@@ -486,19 +456,18 @@ openOverlayBtn.addEventListener('click', async () => {
 // Window controls
 function setupWindowControls() {
   minimizeBtn.addEventListener('click', () => {
-    api.setSetting('window.minimizedToTray', true);
-    window.electronAPI?.minimizeWindow?.();
+    api.minimizeWindow();
   });
 
   closeBtn.addEventListener('click', () => {
-    window.electronAPI?.hideWindow?.();
+    api.hideWindow();
   });
 }
 
 // Double-click title bar to maximize
 titleBar.addEventListener('dblclick', (e) => {
   if (!e.target.closest('.window-controls') && !e.target.closest('.status-indicator')) {
-    window.electronAPI?.maximizeWindow?.();
+    api.maximizeWindow();
   }
 });
 
@@ -546,29 +515,6 @@ api.onAnimationsPaused((paused) => {
 
 api.onExpressionChanged((expr) => {
   console.log('Expression changed:', expr);
-});
-
-// Handle window minimize/hide from main
-window.electronAPI = {
-  minimizeWindow: () => api.setSetting('__minimize__', true),
-  hideWindow: () => api.setSetting('__hide__', true),
-  maximizeWindow: () => api.setSetting('__maximize__', true),
-};
-
-// Expose folder selection to main
-window.addEventListener('folder-selected', (e) => {
-  if (e.detail) {
-    sourcePath.value = e.detail;
-    if (!characterName.value) {
-      characterName.value = e.detail.split('\\').pop().split('/').pop();
-    }
-    if (!folderName.value) {
-      folderName.value = e.detail.split('\\').pop().split('/').pop();
-    }
-    importHint.textContent = 'Ready to import. Review settings and click "Copy into Library".';
-    importHint.style.color = 'var(--success)';
-    importConfirm.disabled = false;
-  }
 });
 
 // Load audio devices on startup
