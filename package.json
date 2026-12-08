@@ -8,7 +8,10 @@
     "dev": "electron . --dev",
     "build": "electron-builder --win --x64",
     "build:dir": "electron-builder --win --x64 --dir",
-    "dist": "electron-builder --win --x64 --publish=never",
+    "dist": "electron-builder --publish=never",
+    "dist:win": "electron-builder --win --x64 --publish=never",
+    "dist:mac": "electron-builder --mac --universal --publish=never",
+    "dist:linux": "electron-builder --linux AppImage --publish=never",
     "postinstall": "electron-builder install-app-deps"
   },
   "keywords": [
@@ -90,6 +93,39 @@
     },
     "portable": {
       "artifactName": "ElderPNG-${version}-portable.${ext}"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "icon": "assets/icon.icns",
+      "category": "public.app-category.utilities"
+    },
+    "dmg": {
+      "title": "ElderPNG",
+      "icon": "assets/icon.icns",
+      "background": "assets/dmg-background.png"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png",
+      "category": "Utility",
+      "maintainer": "Elderflowa <elderflowa@github.com>"
+    },
+    "appImage": {
+      "artifactName": "ElderPNG-${version}.${ext}"
     },
     "publish": {
       "provider": "github",
