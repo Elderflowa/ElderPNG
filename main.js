@@ -2,47 +2,53 @@ const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, screen, gl
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
-const Store = require('electron-store');
 const { WebSocketServer } = require('ws');
 const { spawn } = require('child_process');
 
-// Initialize settings store
-const store = new Store({
-  name: 'settings',
-  defaults: {
-    microphone: {
-      deviceId: 'default',
-      sensitivity: 1.8,
-      threshold: 0.035,
-    },
-    overlay: {
-      port: 17843,
-      autoStart: false,
-    },
-    character: {
-      selectedFolder: '',
-      expressions: {
-        happy: '',
-        angry: '',
-        sad: '',
-        surprised: '',
+// Initialize settings store (dynamic import for ESM module)
+let store;
+async function initStore() {
+  const Store = (await import('electron-store')).default;
+  store = new Store({
+    name: 'settings',
+    defaults: {
+      microphone: {
+        deviceId: 'default',
+        sensitivity: 1.8,
+        threshold: 0.035,
       },
+      overlay: {
+        port: 17843,
+        autoStart: false,
+        animationsPaused: false,
+      },
+      character: {
+        selectedFolder: '',
+        currentExpression: 'idle',
+        expressions: {
+          happy: '',
+          angry: '',
+          sad: '',
+          surprised: '',
+        },
+      },
+      window: {
+        bounds: { width: 1040, height: 720 },
+        minimizedToTray: true,
+      },
+      hotkeys: {
+        toggleMic: 'Ctrl+Shift+M',
+        toggleAnimations: 'Ctrl+Shift+A',
+        expressionHappy: 'Ctrl+Shift+1',
+        expressionAngry: 'Ctrl+Shift+2',
+        expressionSad: 'Ctrl+Shift+3',
+        expressionSurprised: 'Ctrl+Shift+4',
+      },
+      theme: 'dark',
     },
-    window: {
-      bounds: { width: 1040, height: 720 },
-      minimizedToTray: true,
-    },
-    hotkeys: {
-      toggleMic: 'Ctrl+Shift+M',
-      toggleAnimations: 'Ctrl+Shift+A',
-      expressionHappy: 'Ctrl+Shift+1',
-      expressionAngry: 'Ctrl+Shift+2',
-      expressionSad: 'Ctrl+Shift+3',
-      expressionSurprised: 'Ctrl+Shift+4',
-    },
-    theme: 'dark',
-  },
-});
+  });
+  return store;
+}
 
 // Character library path
 const libraryRoot = path.join(app.getPath('appData'), 'ElderPNG', 'Characters');
@@ -435,7 +441,8 @@ function registerHotkeys() {
             break;
           case 'expressionSad':
             setExpression('sad');
-            case 'expressionSurprised':
+            break;
+          case 'expressionSurprised':
             setExpression('surprised');
             break;
         }
@@ -551,7 +558,8 @@ ipcMain.handle('copy-overlay-url', () => {
 });
 
 // App lifecycle
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  await initStore();
   createMainWindow();
   const updateTray = createTray();
   startOverlayServer(store.get('overlay.port'));
