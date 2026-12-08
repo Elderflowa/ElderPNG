@@ -1,0 +1,100 @@
+{
+  "name": "elderpng",
+  "version": "1.0.0",
+  "description": "ElderPNG - A desktop PNGtuber app with live microphone audio reactivity, OBS overlay support, and character library management",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "build": "electron-builder --win --x64",
+    "build:dir": "electron-builder --win --x64 --dir",
+    "dist": "electron-builder --win --x64 --publish=never",
+    "postinstall": "electron-builder install-app-deps"
+  },
+  "keywords": [
+    "pngtuber",
+    "vtuber",
+    "obs",
+    "overlay",
+    "microphone",
+    "character",
+    "animation"
+  ],
+  "author": "Elderflowa",
+  "license": "MIT",
+  "dependencies": {
+    "electron-store": "^10.0.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "canvas": "^3.2.4",
+    "electron": "^32.3.3",
+    "electron-builder": "^25.0.0"
+  },
+  "build": {
+    "appId": "com.elderflowa.elderpng",
+    "productName": "ElderPNG",
+    "copyright": "Copyright © 2026 Elderflowa",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**/*",
+      "overlay/**/*",
+      "assets/**/*",
+      "node_modules/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "overlay",
+        "to": "overlay",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png",
+      "requestedExecutionLevel": "asInvoker",
+      "verifyUpdateCodeSignature": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ElderPNG",
+      "uninstallDisplayName": "ElderPNG",
+      "license": "build/license.txt",
+      "installerIcon": "assets/icon.png",
+      "uninstallerIcon": "assets/icon.png",
+      "include": "build/installer.nsh"
+    },
+    "portable": {
+      "artifactName": "ElderPNG-${version}-portable.${ext}"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "Elderflowa",
+      "repo": "ElderPNG"
+    }
+  }
+}

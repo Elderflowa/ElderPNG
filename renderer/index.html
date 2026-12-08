@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ElderPNG</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <!-- Title bar -->
+    <div class="title-bar" id="titleBar">
+      <div class="title-bar-left">
+        <div class="app-icon"></div>
+        <div class="app-title">
+          <h1>ElderPNG</h1>
+          <span class="subtitle">Your character, reacting live to your voice</span>
+        </div>
+      </div>
+      <div class="title-bar-right">
+        <div class="status-indicator" id="statusIndicator">
+          <span class="dot"></span>
+          <span class="text">Ready</span>
+        </div>
+        <div class="window-controls">
+          <button class="win-btn minimize" id="minimizeBtn" title="Minimize to tray">−</button>
+          <button class="win-btn close" id="closeBtn" title="Close to tray">✕</button>
+        </div>
+      </div>
+    </div>
+
+    <main class="main-content">
+      <!-- Left Panel: Character Library -->
+      <section class="panel left-panel">
+        <header class="panel-header">
+          <h2>Character Library</h2>
+          <button class="btn btn-primary" id="importBtn">+ Import Character</button>
+        </header>
+
+        <div class="character-list" id="characterList">
+          <!-- Characters rendered here -->
+        </div>
+
+        <!-- Import Modal -->
+        <div class="modal-overlay" id="importModal">
+          <div class="modal">
+            <header class="modal-header">
+              <h3>Import Character</h3>
+              <button class="modal-close" id="importModalClose">&times;</button>
+            </header>
+            <div class="modal-body">
+              <div class="form-group">
+                <label>Source Folder <span class="required">*</span></label>
+                <div class="input-with-btn">
+                  <input type="text" id="sourcePath" readonly placeholder="Select a folder containing PNG state images">
+                  <button class="btn btn-secondary" id="browseBtn">Browse…</button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label>Display Name <span class="required">*</span></label>
+                <input type="text" id="characterName" placeholder="Character name shown in ElderPNG">
+              </div>
+              <div class="form-group">
+                <label>Library Folder Name</label>
+                <input type="text" id="folderName" placeholder="Optional, defaults to source folder name">
+                <span class="hint">Only used for the library folder name</span>
+              </div>
+              <div class="import-hint" id="importHint">
+                Your original folder is left untouched. Files are copied into ElderPNG's library.
+              </div>
+            </div>
+            <footer class="modal-footer">
+              <button class="btn btn-secondary" id="importCancel">Cancel</button>
+              <button class="btn btn-primary" id="importConfirm" disabled>Copy into Library</button>
+            </footer>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Panel: Live Audio & OBS -->
+      <section class="panel right-panel">
+        <header class="panel-header">
+          <h2>Live Audio & OBS</h2>
+        </header>
+
+        <div class="panel-section">
+          <h3>Microphone</h3>
+          <div class="form-group">
+            <label>Input Device</label>
+            <select id="micSelect"></select>
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-success" id="startMicBtn">Start Microphone</button>
+            <button class="btn btn-danger" id="stopMicBtn" disabled>Stop</button>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <h3>Audio Settings</h3>
+          <div class="form-group">
+            <label>Sensitivity <span id="sensValue">1.80</span></label>
+            <input type="range" id="sensitivity" min="0.5" max="5" step="0.1" value="1.8">
+          </div>
+          <div class="form-group">
+            <label>Talk Threshold <span id="threshValue">0.035</span></label>
+            <input type="range" id="threshold" min="0" max="0.2" step="0.005" value="0.035">
+          </div>
+          <div class="form-group checkbox-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="pauseAnimations">
+              <span class="checkmark"></span>
+              Pause character animations
+            </label>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <h3>Live Preview</h3>
+          <div class="preview-container" id="previewContainer">
+            <iframe id="previewFrame" src="" title="Character Preview"></iframe>
+            <div class="preview-placeholder" id="previewPlaceholder">
+              <svg viewBox="0 0 64 64" class="preview-icon">
+                <circle cx="32" cy="32" r="28" fill="none" stroke="currentColor" stroke-width="2"/>
+                <path d="M22 32 Q32 24 42 32 Q32 40 22 32" fill="currentColor"/>
+              </svg>
+              <p>Select a character to preview</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <h3>OBS Browser Source</h3>
+          <div class="form-group">
+            <label>Overlay URL</label>
+            <div class="input-with-btn">
+              <input type="text" id="overlayUrl" readonly>
+              <button class="btn btn-secondary" id="copyUrlBtn">Copy URL</button>
+            </div>
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-secondary" id="openOverlayBtn">Open Overlay Preview</button>
+          </div>
+          <p class="obs-hint">Add a Browser source in OBS with the URL above. Set resolution to 1024×1024. The page has a transparent background.</p>
+        </div>
+
+        <div class="status-bar" id="statusBar">
+          Ready. Import a character folder to get started.
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="app-footer">
+      <span>ElderPNG runs in the system tray. Closing the window hides it; choose Exit from the tray menu to quit.</span>
+      <span class="footer-right">Windows 11 · OBS Overlay · v1.0.0</span>
+    </footer>
+  </div>
+
+  <script type="module" src="renderer.js"></script>
+</body>
+</html>
