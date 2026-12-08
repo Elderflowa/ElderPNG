@@ -1,6 +1,6 @@
 {
   "name": "elderpng",
-  "version": "1.0.0",
+  "version": "1.0.3",
   "description": "ElderPNG - A desktop PNGtuber app with live microphone audio reactivity, OBS overlay support, and character library management",
   "main": "main.js",
   "scripts": {

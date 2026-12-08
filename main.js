@@ -127,7 +127,7 @@ function createTray() {
     const characters = loadCharacters();
     const characterItems = characters.map(c => ({
       label: c.name,
-      type: 'radio' as const,
+      type: 'radio',
       checked: currentCharacter && c.folder === currentCharacter.folder,
       click: () => selectCharacter(c.folder),
     }));
