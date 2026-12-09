@@ -199,11 +199,20 @@ function start() {
       return [];
     }
     if (!Array.isArray(list)) return [];
-    // Report which state images each character actually has.
-    return list.map((c) => ({
-      ...c,
-      states: STATE_FILES.filter((s) => fs.existsSync(path.join(c.path, `${s}.png`))),
-    }));
+    // Older versions stored entries without a `path`, and the stored path can go stale
+    // if the data folder moves. A character always lives at <library>/<folder>, so derive it.
+    return list
+      .filter((c) => c && typeof c.folder === 'string' && c.folder)
+      .map((c) => {
+        const charPath = path.join(libraryRoot, c.folder);
+        return {
+          name: c.name || c.folder,
+          folder: c.folder,
+          path: charPath,
+          // Report which state images each character actually has.
+          states: STATE_FILES.filter((s) => fs.existsSync(path.join(charPath, `${s}.png`))),
+        };
+      });
   }
 
   function saveCharacters(characters) {
