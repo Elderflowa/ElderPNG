@@ -1,6 +1,6 @@
 {
   "name": "elderpng",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "ElderPNG - A desktop PNGtuber app with live microphone audio reactivity, OBS overlay support, and character library management",
   "main": "main.js",
   "scripts": {
@@ -26,11 +26,9 @@
   "author": "Elderflowa",
   "license": "MIT",
   "dependencies": {
-    "electron-store": "^9.0.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "canvas": "^3.2.4",
     "electron": "^32.3.3",
     "electron-builder": "^25.0.0"
   },

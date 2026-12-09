@@ -1,521 +1,525 @@
-// ElderPNG Renderer Process
+// ElderPNG renderer. Owns the UI and the microphone analysis; the main
+// process owns state, the OBS overlay server and the tray.
+(() => {
+  const api = window.api;
+  const $ = (id) => document.getElementById(id);
 
-// State
-let characters = [];
-let selectedCharacter = null;
-let audioContext = null;
-let analyser = null;
-let mediaStream = null;
-let animationFrameId = null;
-let micSettings = { sensitivity: 1.8, threshold: 0.035 };
-let isCapturing = false;
+  // Meter scale: a signal of this strength (after sensitivity) fills the bar.
+  const METER_MAX = 0.25;
+  // Keep "talking" on for a moment after the signal drops so it doesn't flicker between words.
+  const HOLD_MS = 150;
+  const TOTAL_STATES = 8;
 
-// DOM Elements
-const characterList = document.getElementById('characterList');
-const importModal = document.getElementById('importModal');
-const importBtn = document.getElementById('importBtn');
-const importModalClose = document.getElementById('importModalClose');
-const importCancel = document.getElementById('importCancel');
-const importConfirm = document.getElementById('importConfirm');
-const browseBtn = document.getElementById('browseBtn');
-const sourcePath = document.getElementById('sourcePath');
-const characterName = document.getElementById('characterName');
-const folderName = document.getElementById('folderName');
-const importHint = document.getElementById('importHint');
+  const el = {
+    characterList: $('characterList'),
+    activeName: $('activeName'),
+    activeMeta: $('activeMeta'),
+    versionLabel: $('versionLabel'),
+    micPill: $('micPill'),
+    micPillText: $('micPillText'),
+    micSelect: $('micSelect'),
+    micToggleBtn: $('micToggleBtn'),
+    meter: $('meter'),
+    meterFill: $('meterFill'),
+    meterMarker: $('meterMarker'),
+    sensitivity: $('sensitivity'),
+    sensValue: $('sensValue'),
+    threshold: $('threshold'),
+    threshValue: $('threshValue'),
+    pauseAnimations: $('pauseAnimations'),
+    overlayUrl: $('overlayUrl'),
+    overlayError: $('overlayError'),
+    copyUrlBtn: $('copyUrlBtn'),
+    openOverlayBtn: $('openOverlayBtn'),
+    previewFrame: $('previewFrame'),
+    previewPlaceholder: $('previewPlaceholder'),
+    previewMessage: $('previewMessage'),
+    exprButtons: [...document.querySelectorAll('.expr-btn')],
+    toasts: $('toasts'),
+    importBtn: $('importBtn'),
+    importModal: $('importModal'),
+    importModalClose: $('importModalClose'),
+    importCancel: $('importCancel'),
+    importConfirm: $('importConfirm'),
+    browseBtn: $('browseBtn'),
+    sourcePath: $('sourcePath'),
+    characterName: $('characterName'),
+    folderName: $('folderName'),
+    importHint: $('importHint'),
+  };
 
-const micSelect = document.getElementById('micSelect');
-const startMicBtn = document.getElementById('startMicBtn');
-const stopMicBtn = document.getElementById('stopMicBtn');
-const sensitivity = document.getElementById('sensitivity');
-const sensValue = document.getElementById('sensValue');
-const threshold = document.getElementById('threshold');
-const threshValue = document.getElementById('threshValue');
-const pauseAnimations = document.getElementById('pauseAnimations');
+  let characters = [];
+  let selected = null;
+  let micActive = false;
+  let overlay = { ok: false, port: 17843, error: null };
 
-const overlayUrl = document.getElementById('overlayUrl');
-const copyUrlBtn = document.getElementById('copyUrlBtn');
-const openOverlayBtn = document.getElementById('openOverlayBtn');
+  // ---------------------------------------------------------------------
+  // Small helpers
+  // ---------------------------------------------------------------------
+  function toast(message, type = 'info') {
+    const node = document.createElement('div');
+    node.className = `toast ${type === 'error' ? 'error' : ''}`;
+    node.textContent = message;
+    el.toasts.appendChild(node);
+    setTimeout(() => {
+      node.classList.add('leaving');
+      setTimeout(() => node.remove(), 220);
+    }, type === 'error' ? 5000 : 2800);
+  }
 
-const previewContainer = document.getElementById('previewContainer');
-const previewFrame = document.getElementById('previewFrame');
-const previewPlaceholder = document.getElementById('previewPlaceholder');
+  function fileUrl(p) {
+    let s = p.replace(/\\/g, '/');
+    if (!s.startsWith('/')) s = `/${s}`;
+    return `file://${encodeURI(s).replace(/#/g, '%23').replace(/\?/g, '%3F')}`;
+  }
 
-const statusIndicator = document.getElementById('statusIndicator');
-const statusText = statusIndicator.querySelector('.text');
-const statusDot = statusIndicator.querySelector('.dot');
-const statusBar = document.getElementById('statusBar');
+  const overlayHref = () => `http://127.0.0.1:${overlay.port}/overlay.html`;
 
-const minimizeBtn = document.getElementById('minimizeBtn');
-const closeBtn = document.getElementById('closeBtn');
+  // ---------------------------------------------------------------------
+  // Character library
+  // ---------------------------------------------------------------------
+  function trashIcon() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.5');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.6 8.5h6.800L12 4.5M6.500 7v4M9.500 7v4');
+    svg.appendChild(path);
+    return svg;
+  }
 
-const titleBar = document.getElementById('titleBar');
+  function describe(character) {
+    const states = character.states || [];
+    if (!states.includes('talking')) return { text: 'Missing talking.png', warn: true };
+    return { text: `${states.length} of ${TOTAL_STATES} poses`, warn: false };
+  }
 
-// Initialize
-document.addEventListener('DOMContentLoaded', async () => {
-  await loadSettings();
-  await loadCharacters();
-  setupWindowControls();
-  updateOverlayUrl();
-});
+  function renderCharacterList() {
+    el.characterList.replaceChildren();
 
-// Get API from preload
-const api = window.api;
-
-// Load settings from main
-async function loadSettings() {
-  const settings = await api.getSettings();
-  micSettings.sensitivity = settings.microphone?.sensitivity ?? 1.8;
-  micSettings.threshold = settings.microphone?.threshold ?? 0.035;
-
-  sensitivity.value = micSettings.sensitivity;
-  sensValue.textContent = micSettings.sensitivity.toFixed(2);
-  threshold.value = micSettings.threshold;
-  threshValue.textContent = micSettings.threshold.toFixed(3);
-
-  const paused = settings.overlay?.animationsPaused ?? false;
-  pauseAnimations.checked = paused;
-}
-
-// Load character library
-async function loadCharacters() {
-  try {
-    characters = await api.getCharacters();
-    renderCharacterList();
-
-    // Load saved selection
-    const saved = await api.getCurrentCharacter();
-    if (saved) {
-      selectedCharacter = saved;
-      updateCharacterSelection(saved.folder);
-      loadPreview(saved.folder);
+    if (characters.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      const p = document.createElement('p');
+      p.textContent = 'Your library is empty. Import a folder of PNGs to add your first character.';
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-primary';
+      btn.textContent = 'Import character';
+      btn.addEventListener('click', openImport);
+      empty.append(p, btn);
+      el.characterList.appendChild(empty);
+      return;
     }
-  } catch (err) {
-    console.error('Failed to load characters:', err);
-    setStatus('Failed to load characters', 'error');
+
+    for (const character of characters) {
+      const item = document.createElement('div');
+      item.className = 'character-item';
+      item.tabIndex = 0;
+      item.setAttribute('role', 'button');
+      item.dataset.folder = character.folder;
+      if (selected?.folder === character.folder) item.classList.add('active');
+
+      const avatar = document.createElement('div');
+      avatar.className = 'character-avatar';
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = fileUrl(`${character.path}/idle.png`);
+      img.addEventListener('error', () => {
+        img.remove();
+        avatar.textContent = (character.name || '?').trim().charAt(0).toUpperCase();
+      });
+      avatar.appendChild(img);
+
+      const info = document.createElement('div');
+      info.className = 'character-info';
+      const name = document.createElement('div');
+      name.className = 'character-name';
+      name.textContent = character.name;
+      const sub = document.createElement('div');
+      const d = describe(character);
+      sub.className = `character-sub${d.warn ? ' warn' : ''}`;
+      sub.textContent = d.text;
+      info.append(name, sub);
+
+      const del = document.createElement('button');
+      del.className = 'character-delete';
+      del.title = 'Delete character';
+      del.setAttribute('aria-label', `Delete ${character.name}`);
+      del.appendChild(trashIcon());
+      del.addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteCharacter(character);
+      });
+
+      item.append(avatar, info, del);
+      item.addEventListener('click', () => selectCharacter(character.folder));
+      item.addEventListener('keydown', (e) => {
+        if (e.target === item && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          selectCharacter(character.folder);
+        }
+      });
+      el.characterList.appendChild(item);
+    }
   }
-}
 
-// Render character list
-function renderCharacterList() {
-  characterList.innerHTML = '';
-
-  if (characters.length === 0) {
-    characterList.innerHTML = `
-      <div class="empty-state">
-        <svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
-          <rect x="6" y="6" width="52" height="52" rx="8" fill="none" stroke="currentColor" stroke-width="2"/>
-          <path d="M18 22 L28 32 L46 14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-        <p>No characters imported yet. Click "Import Character" to add your first PNGtuber character.</p>
-        <button class="btn btn-primary" onclick="document.getElementById('importBtn').click()">Import Character</button>
-      </div>
-    `;
-    return;
-  }
-
-  characters.forEach(char => {
-    const item = document.createElement('div');
-    item.className = 'character-item' + (selectedCharacter?.folder === char.folder ? ' active' : '');
-    item.dataset.folder = char.folder;
-
-    // Try to load idle.png as thumbnail
-    const thumbnailUrl = `/characters/${encodeURIComponent(char.folder)}/idle.png`;
-
-    item.innerHTML = `
-      <div class="character-avatar">
-        <img src="${thumbnailUrl}" alt="${char.name}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
-        <div class="placeholder" style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;">🎭</div>
-      </div>
-      <div class="character-info">
-        <div class="character-name">${escapeHtml(char.name)}</div>
-        <div class="character-folder">${escapeHtml(char.folder)}</div>
-      </div>
-      <div class="character-actions">
-        <button class="btn-icon delete" title="Delete character" data-folder="${char.folder}">🗑</button>
-      </div>
-    `;
-
-    item.addEventListener('click', (e) => {
-      if (!e.target.closest('.character-actions')) {
-        selectCharacter(char.folder);
-      }
+  function showSelected() {
+    document.querySelectorAll('.character-item').forEach((item) => {
+      item.classList.toggle('active', item.dataset.folder === selected?.folder);
     });
 
-    item.querySelector('.delete').addEventListener('click', (e) => {
-      e.stopPropagation();
-      deleteCharacter(char.folder);
-    });
+    if (selected) {
+      const d = describe(selected);
+      el.activeName.textContent = selected.name;
+      el.activeMeta.textContent = d.warn ? 'talking.png is missing, so the character will not change while talking.' : `${d.text} · ${selected.folder}`;
+    } else {
+      el.activeName.textContent = 'No character selected';
+      el.activeMeta.textContent = characters.length ? 'Pick a character from your library.' : 'Import a character folder to get started.';
+    }
+    updatePreview();
+  }
 
-    characterList.appendChild(item);
+  function updatePreview() {
+    const canShow = !!selected && overlay.ok;
+    el.previewFrame.hidden = !canShow;
+    el.previewPlaceholder.hidden = canShow;
+
+    if (overlay.ok && el.previewFrame.dataset.src !== overlayHref()) {
+      el.previewFrame.dataset.src = overlayHref();
+      el.previewFrame.src = overlayHref();
+    }
+
+    if (!overlay.ok && overlay.error) el.previewMessage.textContent = 'Preview unavailable: the overlay server is not running.';
+    else if (!selected) el.previewMessage.textContent = 'Select a character to see it here';
+    else el.previewMessage.textContent = 'Starting preview…';
+  }
+
+  async function loadCharacters() {
+    try {
+      characters = await api.getCharacters();
+      selected = (await api.getCurrentCharacter()) || null;
+      if (selected) selected = characters.find((c) => c.folder === selected.folder) || selected;
+      renderCharacterList();
+      showSelected();
+    } catch (err) {
+      console.error(err);
+      toast('Could not load your characters.', 'error');
+    }
+  }
+
+  async function selectCharacter(folder) {
+    try {
+      await api.selectCharacter(folder);
+      selected = characters.find((c) => c.folder === folder) || null;
+      showSelected();
+    } catch (err) {
+      console.error(err);
+      toast('Could not select that character.', 'error');
+    }
+  }
+
+  async function deleteCharacter(character) {
+    if (!confirm(`Delete "${character.name}" from the library?\nThis removes the copied files and cannot be undone.`)) return;
+    try {
+      await api.deleteCharacter(character.folder);
+      await loadCharacters();
+      toast(`Deleted ${character.name}`);
+    } catch (err) {
+      console.error(err);
+      toast('Could not delete that character.', 'error');
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Import dialog
+  // ---------------------------------------------------------------------
+  const DEFAULT_HINT = "Your original folder is left untouched. Files are copied into ElderPNG's library.";
+
+  function setHint(text, kind = '') {
+    el.importHint.textContent = text;
+    el.importHint.className = `notice ${kind}`.trim();
+  }
+
+  function openImport() {
+    el.sourcePath.value = '';
+    el.characterName.value = '';
+    el.folderName.value = '';
+    el.importConfirm.disabled = true;
+    el.importConfirm.textContent = 'Add to library';
+    setHint(DEFAULT_HINT);
+    el.importModal.hidden = false;
+    el.browseBtn.focus();
+  }
+
+  function closeImport() {
+    el.importModal.hidden = true;
+  }
+
+  el.importBtn.addEventListener('click', openImport);
+  el.importModalClose.addEventListener('click', closeImport);
+  el.importCancel.addEventListener('click', closeImport);
+  el.importModal.addEventListener('mousedown', (e) => { if (e.target === el.importModal) closeImport(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !el.importModal.hidden) closeImport(); });
+
+  el.browseBtn.addEventListener('click', async () => {
+    const dir = await api.selectFolder();
+    if (!dir) return;
+    const base = dir.split(/[\\/]/).filter(Boolean).pop() || '';
+    el.sourcePath.value = dir;
+    if (!el.characterName.value) el.characterName.value = base;
+    if (!el.folderName.value) el.folderName.value = base;
+    el.importConfirm.disabled = false;
+    setHint('Ready to import.', 'ok');
   });
-}
 
-// Select character
-async function selectCharacter(folder) {
-  try {
-    await api.selectCharacter(folder);
-    const char = characters.find(c => c.folder === folder);
-    if (char) {
-      selectedCharacter = char;
-      updateCharacterSelection(folder);
-      loadPreview(folder);
-      setStatus(`Active character: ${char.name}`, 'success');
+  el.importConfirm.addEventListener('click', async () => {
+    if (!el.sourcePath.value) return;
+    el.importConfirm.disabled = true;
+    el.importConfirm.textContent = 'Importing…';
+    try {
+      const character = await api.importCharacter(el.sourcePath.value, el.characterName.value, el.folderName.value);
+      closeImport();
+      await loadCharacters();
+      await selectCharacter(character.folder);
+      toast(`Imported ${character.name}`);
+    } catch (err) {
+      // Electron prefixes IPC errors; keep just the message.
+      setHint(String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'error');
+      el.importConfirm.disabled = false;
+      el.importConfirm.textContent = 'Add to library';
     }
-  } catch (err) {
-    console.error('Failed to select character:', err);
-    setStatus('Failed to select character', 'error');
-  }
-}
-
-function updateCharacterSelection(folder) {
-  document.querySelectorAll('.character-item').forEach(item => {
-    item.classList.toggle('active', item.dataset.folder === folder);
   });
-}
 
-// Load preview in iframe
-function loadPreview(folder) {
-  const port = 17843; // Default port, could be from settings
-  const url = `http://127.0.0.1:${port}/overlay.html?folder=${encodeURIComponent(folder)}`;
+  // ---------------------------------------------------------------------
+  // Microphone capture + level meter
+  // ---------------------------------------------------------------------
+  let stream = null;
+  let audioContext = null;
+  let analyser = null;
+  let samples = null;
+  let timer = null;
+  let holdUntil = 0;
 
-  previewFrame.src = url;
-  previewFrame.style.display = 'block';
-  previewPlaceholder.style.display = 'none';
-}
+  const currentSettings = () => ({
+    deviceId: el.micSelect.value || 'default',
+    sensitivity: Number(el.sensitivity.value),
+    threshold: Number(el.threshold.value),
+  });
 
-// Import character
-importBtn.addEventListener('click', () => {
-  sourcePath.value = '';
-  characterName.value = '';
-  folderName.value = '';
-  importHint.textContent = 'Your original folder is left untouched. Files are copied into ElderPNG\'s library.';
-  importHint.style.color = '';
-  importConfirm.disabled = true;
-  importModal.classList.add('open');
-});
+  function placeMarker() {
+    const pct = Math.min(100, (Number(el.threshold.value) / METER_MAX) * 100);
+    el.meterMarker.style.left = `${pct}%`;
+  }
 
-function closeImportModal() {
-  importModal.classList.remove('open');
-}
+  async function loadDevices(preferred) {
+    try {
+      const devices = (await navigator.mediaDevices.enumerateDevices()).filter(
+        (d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications'
+      );
+      const wanted = preferred ?? el.micSelect.value ?? 'default';
 
-importModalClose.addEventListener('click', closeImportModal);
-importCancel.addEventListener('click', closeImportModal);
-
-importModal.addEventListener('click', (e) => {
-  if (e.target === importModal) closeImportModal();
-});
-
-// Browse for folder using preload API
-browseBtn.addEventListener('click', async () => {
-  try {
-    const result = await api.selectFolder();
-    if (result) {
-      sourcePath.value = result;
-      if (!characterName.value) {
-        characterName.value = result.split('\\').pop().split('/').pop();
-      }
-      if (!folderName.value) {
-        folderName.value = result.split('\\').pop().split('/').pop();
-      }
-      importHint.textContent = 'Ready to import. Review settings and click "Copy into Library".';
-      importHint.style.color = 'var(--success)';
-      importConfirm.disabled = false;
+      el.micSelect.replaceChildren();
+      const sys = document.createElement('option');
+      sys.value = 'default';
+      sys.textContent = 'System default';
+      el.micSelect.appendChild(sys);
+      devices.forEach((d, i) => {
+        const opt = document.createElement('option');
+        opt.value = d.deviceId;
+        opt.textContent = d.label || `Microphone ${i + 1}`;
+        el.micSelect.appendChild(opt);
+      });
+      el.micSelect.value = [...el.micSelect.options].some((o) => o.value === wanted) ? wanted : 'default';
+    } catch (err) {
+      console.error('Could not list audio devices:', err);
     }
-  } catch (err) {
-    console.error('Folder select error:', err);
   }
-});
 
-importConfirm.addEventListener('click', async () => {
-  if (!sourcePath.value) return;
-
-  importConfirm.disabled = true;
-  importConfirm.textContent = 'Importing...';
-
-  try {
-    const character = await api.importCharacter(
-      sourcePath.value,
-      characterName.value,
-      folderName.value
-    );
-
-    closeImportModal();
-    await loadCharacters();
-    selectCharacter(character.folder);
-    setStatus(`Imported ${character.name} successfully!`, 'success');
-  } catch (err) {
-    console.error('Import failed:', err);
-    importHint.textContent = `Error: ${err.message}`;
-    importHint.style.color = 'var(--danger)';
-    importConfirm.disabled = false;
-    importConfirm.textContent = 'Copy into Library';
-  }
-});
-
-// Delete character
-async function deleteCharacter(folder) {
-  if (!confirm('Delete this character from the library? This cannot be undone.')) return;
-
-  try {
-    await api.deleteCharacter(folder);
-    await loadCharacters();
-    setStatus('Character deleted', 'success');
-  } catch (err) {
-    console.error('Delete failed:', err);
-    setStatus('Failed to delete character', 'error');
-  }
-}
-
-// Microphone handling
-async function loadAudioDevices() {
-  try {
-    if (!navigator.mediaDevices?.enumerateDevices) return;
-
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    const audioInputs = devices.filter(d => d.kind === 'audioinput');
-
-    micSelect.innerHTML = audioInputs.map(d =>
-      `<option value="${d.deviceId}">${d.label || `Microphone ${audioInputs.indexOf(d) + 1}`}</option>`
-    ).join('');
-
-    // Restore saved device
-    const settings = await api.getSettings();
-    if (settings.microphone?.deviceId && micSelect.querySelector(`option[value="${settings.microphone.deviceId}"]`)) {
-      micSelect.value = settings.microphone.deviceId;
-    }
-  } catch (err) {
-    console.error('Failed to enumerate audio devices:', err);
-  }
-}
-
-startMicBtn.addEventListener('click', async () => {
-  await startMicrophone();
-});
-
-stopMicBtn.addEventListener('click', async () => {
-  await stopMicrophone();
-});
-
-async function startMicrophone() {
-  try {
-    startMicBtn.disabled = true;
-    startMicBtn.textContent = 'Starting...';
-
-    const settings = {
-      deviceId: micSelect.value || 'default',
-      sensitivity: parseFloat(sensitivity.value),
-      threshold: parseFloat(threshold.value),
-    };
-
-    micSettings = settings;
-    await api.setSetting('microphone', settings);
-
-    // Request microphone access
-    mediaStream = await navigator.mediaDevices.getUserMedia({
+  async function openStream(deviceId) {
+    const constraints = (id) => ({
       audio: {
-        deviceId: settings.deviceId !== 'default' ? { exact: settings.deviceId } : undefined,
+        deviceId: id && id !== 'default' ? { exact: id } : undefined,
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
       },
     });
-
-    // Set up audio analysis
-    audioContext = new AudioContext();
-    analyser = audioContext.createAnalyser();
-    analyser.fftSize = 1024;
-    analyser.smoothingTimeConstant = 0.3;
-
-    const source = audioContext.createMediaStreamSource(mediaStream);
-    source.connect(analyser);
-
-    isCapturing = true;
-    startMicBtn.disabled = true;
-    stopMicBtn.disabled = false;
-    startMicBtn.textContent = 'Start Microphone';
-
-    statusIndicator.classList.add('recording');
-    statusIndicator.classList.remove('connected');
-    statusText.textContent = 'Recording';
-    setStatus('Microphone active. OBS overlay is receiving audio levels.', 'success');
-
-    // Start audio level detection loop
-    detectAudioLevel();
-  } catch (err) {
-    console.error('Microphone error:', err);
-    startMicBtn.disabled = false;
-    startMicBtn.textContent = 'Start Microphone';
-    setStatus(`Microphone error: ${err.message}`, 'error');
-  }
-}
-
-async function stopMicrophone() {
-  isCapturing = false;
-
-  if (animationFrameId) {
-    cancelAnimationFrame(animationFrameId);
-    animationFrameId = null;
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints(deviceId));
+    } catch (err) {
+      // The saved device may be unplugged: fall back to the system default.
+      if (deviceId !== 'default' && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
+        toast('That microphone is not available. Using the system default.');
+        el.micSelect.value = 'default';
+        return navigator.mediaDevices.getUserMedia(constraints('default'));
+      }
+      throw err;
+    }
   }
 
-  if (mediaStream) {
-    mediaStream.getTracks().forEach(track => track.stop());
-    mediaStream = null;
+  function tick() {
+    analyser.getFloatTimeDomainData(samples);
+    let sum = 0;
+    for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+    const rms = Math.sqrt(sum / samples.length);
+
+    const { sensitivity, threshold } = currentSettings();
+    const signal = rms * sensitivity;
+    const now = performance.now();
+    if (signal >= threshold) holdUntil = now + HOLD_MS;
+    const talking = now < holdUntil;
+
+    el.meterFill.style.width = `${Math.min(1, signal / METER_MAX) * 100}%`;
+    el.meter.classList.toggle('talking', talking);
+
+    // 0 when silent; otherwise a 0.1..1 loudness for the overlay to animate with.
+    const level = talking ? Math.min(1, Math.max(0.1, (signal - threshold) * 10)) : 0;
+    api.publishLevel(level);
   }
 
-  if (audioContext) {
-    await audioContext.close();
-    audioContext = null;
+  async function stopCapture() {
+    clearInterval(timer);
+    timer = null;
+    stream?.getTracks().forEach((t) => t.stop());
+    stream = null;
+    if (audioContext) {
+      const ctx = audioContext;
+      audioContext = null;
+      await ctx.close().catch(() => {});
+    }
     analyser = null;
+    holdUntil = 0;
+    el.meterFill.style.width = '0%';
+    el.meter.classList.remove('talking');
   }
 
-  startMicBtn.disabled = false;
-  stopMicBtn.disabled = true;
+  async function startCapture(settings) {
+    await stopCapture();
+    try {
+      stream = await openStream(settings?.deviceId || 'default');
+      audioContext = new AudioContext();
+      await audioContext.resume();
+      analyser = audioContext.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0;
+      samples = new Float32Array(analyser.fftSize);
+      audioContext.createMediaStreamSource(stream).connect(analyser);
 
-  statusIndicator.classList.remove('recording', 'connected');
-  statusText.textContent = 'Ready';
-  setStatus('Microphone stopped.', 'success');
-
-  await api.stopMicrophone();
-  api.publishLevel(0);
-}
-
-function detectAudioLevel() {
-  if (!isCapturing || !analyser) return;
-
-  const buffer = new Uint8Array(analyser.frequencyBinCount);
-  analyser.getByteFrequencyData(buffer);
-
-  // Calculate RMS
-  let sum = 0;
-  for (let i = 0; i < buffer.length; i++) {
-    const x = (buffer[i] - 128) / 128;
-    sum += x * x;
-  }
-  const rms = Math.sqrt(sum / buffer.length);
-
-  // Apply sensitivity and threshold
-  let level = Math.max(0, (rms * micSettings.sensitivity - micSettings.threshold) * 10);
-  level = Math.min(1, level);
-
-  // Smooth the level
-  if (!detectAudioLevel.lastLevel) detectAudioLevel.lastLevel = 0;
-  if (level > detectAudioLevel.lastLevel) {
-    detectAudioLevel.lastLevel = detectAudioLevel.lastLevel + (level - detectAudioLevel.lastLevel) * 0.6;
-  } else {
-    detectAudioLevel.lastLevel = detectAudioLevel.lastLevel + (level - detectAudioLevel.lastLevel) * 0.15;
+      // setInterval (not requestAnimationFrame) so it keeps running while the window is hidden in the tray.
+      timer = setInterval(tick, 33);
+      loadDevices(el.micSelect.value); // device names are only available after permission is granted
+    } catch (err) {
+      console.error('Microphone error:', err);
+      await stopCapture();
+      await api.stopMicrophone(); // keep main's idea of the mic state in sync
+      toast(
+        err.name === 'NotAllowedError'
+          ? 'Microphone access was blocked. Allow microphone access in your system privacy settings.'
+          : `Microphone error: ${err.message}`,
+        'error'
+      );
+    }
   }
 
-  // Send to main process for overlay
-  api.publishLevel(detectAudioLevel.lastLevel);
+  function showMicState(active) {
+    micActive = active;
+    el.micPill.classList.toggle('live', active);
+    el.micPillText.textContent = active ? 'Mic live' : 'Mic off';
+    el.micToggleBtn.textContent = active ? 'Stop microphone' : 'Start microphone';
+    el.micToggleBtn.classList.toggle('btn-primary', !active);
+    el.micToggleBtn.classList.toggle('btn-stop', active);
+  }
 
-  animationFrameId = requestAnimationFrame(detectAudioLevel);
-}
+  el.micToggleBtn.addEventListener('click', () => {
+    if (micActive) api.stopMicrophone();
+    else api.startMicrophone(currentSettings());
+  });
 
-// Sensitivity / Threshold sliders
-sensitivity.addEventListener('input', (e) => {
-  sensValue.textContent = parseFloat(e.target.value).toFixed(2);
-});
-
-threshold.addEventListener('input', (e) => {
-  threshValue.textContent = parseFloat(e.target.value).toFixed(3);
-});
-
-// Update settings when sliders change
-[sensitivity, threshold].forEach(input => {
-  input.addEventListener('change', async () => {
-    const settings = {
-      deviceId: micSelect.value || 'default',
-      sensitivity: parseFloat(sensitivity.value),
-      threshold: parseFloat(threshold.value),
-    };
+  el.micSelect.addEventListener('change', async () => {
+    const settings = currentSettings();
     await api.setSetting('microphone', settings);
-    micSettings = settings;
-  });
-});
-
-// Pause animations
-pauseAnimations.addEventListener('change', async (e) => {
-  await api.setSetting('overlay.animationsPaused', e.target.checked);
-});
-
-// Overlay URL
-function updateOverlayUrl() {
-  const port = 17843; // Could be from settings
-  overlayUrl.value = `http://127.0.0.1:${port}/overlay.html`;
-}
-
-copyUrlBtn.addEventListener('click', async () => {
-  const url = await api.copyOverlayUrl();
-  setStatus('Overlay URL copied to clipboard', 'success');
-});
-
-openOverlayBtn.addEventListener('click', async () => {
-  await api.openOverlayPreview();
-});
-
-// Window controls
-function setupWindowControls() {
-  minimizeBtn.addEventListener('click', () => {
-    api.minimizeWindow();
+    if (micActive) api.startMicrophone(settings); // restart capture on the new device
   });
 
-  closeBtn.addEventListener('click', () => {
-    api.hideWindow();
+  el.sensitivity.addEventListener('input', () => { el.sensValue.textContent = Number(el.sensitivity.value).toFixed(2); });
+  el.threshold.addEventListener('input', () => {
+    el.threshValue.textContent = Number(el.threshold.value).toFixed(3);
+    placeMarker();
   });
-}
+  [el.sensitivity, el.threshold].forEach((input) =>
+    input.addEventListener('change', () => api.setSetting('microphone', currentSettings()))
+  );
 
-// Double-click title bar to maximize
-titleBar.addEventListener('dblclick', (e) => {
-  if (!e.target.closest('.window-controls') && !e.target.closest('.status-indicator')) {
-    api.maximizeWindow();
+  navigator.mediaDevices?.addEventListener('devicechange', () => loadDevices());
+
+  // ---------------------------------------------------------------------
+  // Expressions, animations, OBS
+  // ---------------------------------------------------------------------
+  el.exprButtons.forEach((btn) => btn.addEventListener('click', () => api.setExpression(btn.dataset.expr)));
+
+  function showExpression(expr) {
+    el.exprButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.expr === expr));
   }
-});
 
-// Status helpers
-function setStatus(message, type = 'info') {
-  statusBar.textContent = message;
-  statusBar.style.color = type === 'error' ? 'var(--danger)' : type === 'success' ? 'var(--success)' : 'var(--green)';
+  el.pauseAnimations.addEventListener('change', () => api.setSetting('overlay.animationsPaused', el.pauseAnimations.checked));
 
-  // Clear after 5 seconds for non-error messages
-  if (type !== 'error') {
-    clearTimeout(setStatus.timeout);
-    setStatus.timeout = setTimeout(() => {
-      statusBar.textContent = 'Ready. Import a character folder to get started.';
-      statusBar.style.color = 'var(--green)';
-    }, 5000);
+  function showOverlay(status) {
+    overlay = status;
+    el.overlayUrl.value = overlayHref();
+    el.overlayError.hidden = !status.error;
+    el.overlayError.textContent = status.error ? `${status.error} The OBS URL will not work until this is fixed.` : '';
+    updatePreview();
   }
-}
 
-function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
-}
+  el.copyUrlBtn.addEventListener('click', async () => {
+    await api.copyOverlayUrl();
+    toast('Overlay URL copied');
+  });
+  el.openOverlayBtn.addEventListener('click', () => api.openOverlayPreview());
 
-// Listen for events from main process
-api.onCharacterSelected((character) => {
-  selectedCharacter = character;
-  updateCharacterSelection(character.folder);
-  loadPreview(character.folder);
-});
+  // ---------------------------------------------------------------------
+  // Events from the main process
+  // ---------------------------------------------------------------------
+  api.onCharacterSelected((character) => {
+    selected = character ? characters.find((c) => c.folder === character.folder) || character : null;
+    showSelected();
+  });
+  api.onMicStatus((status) => showMicState(status.active));
+  api.onStartAudioCapture((settings) => startCapture(settings));
+  api.onStopAudioCapture(() => stopCapture());
+  api.onAnimationsPaused((paused) => { el.pauseAnimations.checked = paused; });
+  api.onExpressionChanged(showExpression);
+  api.onOverlayStatus(showOverlay);
 
-api.onMicStatus((status) => {
-  if (status.active) {
-    statusIndicator.classList.add('recording');
-    statusText.textContent = 'Recording';
-  } else {
-    statusIndicator.classList.remove('recording', 'connected');
-    statusText.textContent = 'Ready';
+  // ---------------------------------------------------------------------
+  // Startup
+  // ---------------------------------------------------------------------
+  async function init() {
+    const [settings, info] = await Promise.all([api.getSettings(), api.getAppInfo()]);
+
+    const mic = settings.microphone || {};
+    el.sensitivity.value = mic.sensitivity ?? 1.8;
+    el.threshold.value = mic.threshold ?? 0.035;
+    el.sensValue.textContent = Number(el.sensitivity.value).toFixed(2);
+    el.threshValue.textContent = Number(el.threshold.value).toFixed(3);
+    placeMarker();
+    el.pauseAnimations.checked = !!settings.overlay?.animationsPaused;
+
+    el.versionLabel.textContent = `ElderPNG v${info.version}`;
+    showOverlay(info.overlay);
+    showMicState(info.micActive);
+    showExpression(info.expression);
+
+    await loadDevices(mic.deviceId || 'default');
+    await loadCharacters();
   }
-});
 
-api.onAnimationsPaused((paused) => {
-  pauseAnimations.checked = paused;
-});
-
-api.onExpressionChanged((expr) => {
-  console.log('Expression changed:', expr);
-});
-
-// Load audio devices on startup
-loadAudioDevices();
+  init().catch((err) => {
+    console.error(err);
+    toast('Something went wrong while starting up.', 'error');
+  });
+})();

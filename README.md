@@ -13,16 +13,16 @@ A modern, cross-platform PNGtuber application with live microphone audio reactiv
 - ⌨️ **Global Hotkeys** - Toggle mic, pause animations, trigger expressions from anywhere
 - 💾 **Persistent Settings** - All settings saved automatically
 - 🪟 **System Tray** - Minimize to tray, quick character switching
-- 🌙 **Glassy Dark UI** - Modern, beautiful interface
+- 🌙 **Dark UI** - Library, live preview and controls side by side, with a mic level meter and threshold marker
 
 ## Quick Start
 
 ### Installation
 
 Download the latest release for your platform:
-- **Windows**: `ElderPNG-Setup-1.0.0.exe` (installer) or `ElderPNG-1.0.0-portable.exe` (portable)
-- **macOS**: `ElderPNG-1.0.0-universal.dmg`
-- **Linux**: `ElderPNG-1.0.0.AppImage`
+- **Windows**: `ElderPNG-Setup-<version>.exe` (installer) or `ElderPNG-<version>-portable.exe` (portable)
+- **macOS**: `ElderPNG-<version>-universal.dmg`
+- **Linux**: `ElderPNG-<version>.AppImage`
 
 ### Character Setup
 
@@ -98,7 +98,7 @@ ElderPNG/
 ├── package.json
 ├── renderer/
 │   ├── index.html       # Main UI
-│   ├── styles.css       # Glassy dark theme
+│   ├── styles.css       # Dark theme
 │   └── renderer.js      # Renderer logic
 ├── overlay/
 │   └── index.html       # OBS browser source overlay
@@ -123,8 +123,8 @@ The overlay automatically handles missing states by falling back to `idle.png`.
 
 ## Architecture
 
-- **Main Process**: Window management, system tray, settings persistence, HTTP/WebSocket server for overlay
-- **Renderer Process**: React-free vanilla JS UI, Web Audio API for microphone analysis
+- **Main Process**: Window management, system tray, settings persistence (small built-in JSON store), HTTP/WebSocket server for overlay. Only one instance runs at a time.
+- **Renderer Process**: React-free vanilla JS UI, Web Audio API for microphone analysis (keeps running while the window is hidden in the tray)
 - **Overlay**: Lightweight HTML/JS served locally, connects via WebSocket for real-time audio levels
 - **Communication**: Secure `contextBridge` IPC, WebSocket for overlay sync
 
