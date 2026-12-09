@@ -3,159 +3,157 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' file: data: http://127.0.0.1:*; frame-src http://127.0.0.1:*; style-src 'self'; script-src 'self'">
   <title>ElderPNG</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div class="app">
-    <!-- Title bar -->
-    <div class="title-bar" id="titleBar">
-      <div class="title-bar-left">
-        <div class="app-icon"></div>
-        <div class="app-title">
-          <h1>ElderPNG</h1>
-          <span class="subtitle">Your character, reacting live to your voice</span>
+
+    <!-- Library -->
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="../assets/icon.png" alt="" class="brand-logo">
+        <span class="brand-name">ElderPNG</span>
+      </div>
+
+      <div class="sidebar-head">
+        <h2>Characters</h2>
+        <button class="btn btn-small" id="importBtn" title="Import a character folder">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+          Import
+        </button>
+      </div>
+
+      <div class="character-list" id="characterList"></div>
+
+      <div class="sidebar-foot">
+        <span id="versionLabel">ElderPNG</span>
+        <span>Closing the window keeps ElderPNG running in the tray.</span>
+      </div>
+    </aside>
+
+    <!-- Live stage -->
+    <main class="stage-col">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1 id="activeName">No character selected</h1>
+          <p id="activeMeta">Import a character folder to get started.</p>
+        </div>
+        <div class="pill" id="micPill"><span class="dot"></span><span id="micPillText">Mic off</span></div>
+      </header>
+
+      <div class="stage">
+        <div class="checker" id="previewContainer">
+          <iframe id="previewFrame" title="Character preview" hidden></iframe>
+          <div class="stage-empty" id="previewPlaceholder">
+            <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="18" r="9"/><path d="M8 42c1.5-9 7.5-14 16-14s14.5 5 16 14"/></svg>
+            <p id="previewMessage">Select a character to see it here</p>
+          </div>
         </div>
       </div>
-      <div class="title-bar-right">
-        <div class="status-indicator" id="statusIndicator">
-          <span class="dot"></span>
-          <span class="text">Ready</span>
-        </div>
-        <div class="window-controls">
-          <button class="win-btn minimize" id="minimizeBtn" title="Minimize to tray">−</button>
-          <button class="win-btn close" id="closeBtn" title="Close to tray">✕</button>
-        </div>
+
+      <div class="expr-bar" role="group" aria-label="Expressions">
+        <button class="expr-btn" data-expr="happy"><span class="expr-emoji">😊</span>Happy<kbd>Ctrl+Shift+1</kbd></button>
+        <button class="expr-btn" data-expr="angry"><span class="expr-emoji">😠</span>Angry<kbd>Ctrl+Shift+2</kbd></button>
+        <button class="expr-btn" data-expr="sad"><span class="expr-emoji">😢</span>Sad<kbd>Ctrl+Shift+3</kbd></button>
+        <button class="expr-btn" data-expr="surprised"><span class="expr-emoji">😮</span>Surprised<kbd>Ctrl+Shift+4</kbd></button>
       </div>
-    </div>
-
-    <main class="main-content">
-      <!-- Left Panel: Character Library -->
-      <section class="panel left-panel">
-        <header class="panel-header">
-          <h2>Character Library</h2>
-          <button class="btn btn-primary" id="importBtn">+ Import Character</button>
-        </header>
-
-        <div class="character-list" id="characterList">
-          <!-- Characters rendered here -->
-        </div>
-
-        <!-- Import Modal -->
-        <div class="modal-overlay" id="importModal">
-          <div class="modal">
-            <header class="modal-header">
-              <h3>Import Character</h3>
-              <button class="modal-close" id="importModalClose">&times;</button>
-            </header>
-            <div class="modal-body">
-              <div class="form-group">
-                <label>Source Folder <span class="required">*</span></label>
-                <div class="input-with-btn">
-                  <input type="text" id="sourcePath" readonly placeholder="Select a folder containing PNG state images">
-                  <button class="btn btn-secondary" id="browseBtn">Browse…</button>
-                </div>
-              </div>
-              <div class="form-group">
-                <label>Display Name <span class="required">*</span></label>
-                <input type="text" id="characterName" placeholder="Character name shown in ElderPNG">
-              </div>
-              <div class="form-group">
-                <label>Library Folder Name</label>
-                <input type="text" id="folderName" placeholder="Optional, defaults to source folder name">
-                <span class="hint">Only used for the library folder name</span>
-              </div>
-              <div class="import-hint" id="importHint">
-                Your original folder is left untouched. Files are copied into ElderPNG's library.
-              </div>
-            </div>
-            <footer class="modal-footer">
-              <button class="btn btn-secondary" id="importCancel">Cancel</button>
-              <button class="btn btn-primary" id="importConfirm" disabled>Copy into Library</button>
-            </footer>
-          </div>
-        </div>
-      </section>
-
-      <!-- Right Panel: Live Audio & OBS -->
-      <section class="panel right-panel">
-        <header class="panel-header">
-          <h2>Live Audio & OBS</h2>
-        </header>
-
-        <div class="panel-section">
-          <h3>Microphone</h3>
-          <div class="form-group">
-            <label>Input Device</label>
-            <select id="micSelect"></select>
-          </div>
-          <div class="btn-group">
-            <button class="btn btn-success" id="startMicBtn">Start Microphone</button>
-            <button class="btn btn-danger" id="stopMicBtn" disabled>Stop</button>
-          </div>
-        </div>
-
-        <div class="panel-section">
-          <h3>Audio Settings</h3>
-          <div class="form-group">
-            <label>Sensitivity <span id="sensValue">1.80</span></label>
-            <input type="range" id="sensitivity" min="0.5" max="5" step="0.1" value="1.8">
-          </div>
-          <div class="form-group">
-            <label>Talk Threshold <span id="threshValue">0.035</span></label>
-            <input type="range" id="threshold" min="0" max="0.2" step="0.005" value="0.035">
-          </div>
-          <div class="form-group checkbox-group">
-            <label class="checkbox-label">
-              <input type="checkbox" id="pauseAnimations">
-              <span class="checkmark"></span>
-              Pause character animations
-            </label>
-          </div>
-        </div>
-
-        <div class="panel-section">
-          <h3>Live Preview</h3>
-          <div class="preview-container" id="previewContainer">
-            <iframe id="previewFrame" src="" title="Character Preview"></iframe>
-            <div class="preview-placeholder" id="previewPlaceholder">
-              <svg viewBox="0 0 64 64" class="preview-icon">
-                <circle cx="32" cy="32" r="28" fill="none" stroke="currentColor" stroke-width="2"/>
-                <path d="M22 32 Q32 24 42 32 Q32 40 22 32" fill="currentColor"/>
-              </svg>
-              <p>Select a character to preview</p>
-            </div>
-          </div>
-        </div>
-
-        <div class="panel-section">
-          <h3>OBS Browser Source</h3>
-          <div class="form-group">
-            <label>Overlay URL</label>
-            <div class="input-with-btn">
-              <input type="text" id="overlayUrl" readonly>
-              <button class="btn btn-secondary" id="copyUrlBtn">Copy URL</button>
-            </div>
-          </div>
-          <div class="btn-group">
-            <button class="btn btn-secondary" id="openOverlayBtn">Open Overlay Preview</button>
-          </div>
-          <p class="obs-hint">Add a Browser source in OBS with the URL above. Set resolution to 1024×1024. The page has a transparent background.</p>
-        </div>
-
-        <div class="status-bar" id="statusBar">
-          Ready. Import a character folder to get started.
-        </div>
-      </section>
     </main>
 
-    <!-- Footer -->
-    <footer class="app-footer">
-      <span>ElderPNG runs in the system tray. Closing the window hides it; choose Exit from the tray menu to quit.</span>
-      <span class="footer-right">Windows 11 · OBS Overlay · v1.0.5</span>
-    </footer>
+    <!-- Controls -->
+    <aside class="controls">
+      <section class="card">
+        <h2>Microphone</h2>
+        <label class="field">
+          <span>Input device</span>
+          <select id="micSelect"></select>
+        </label>
+
+        <div class="meter" id="meter" aria-label="Input level">
+          <div class="meter-fill" id="meterFill"></div>
+          <div class="meter-marker" id="meterMarker" title="Talk threshold"></div>
+        </div>
+        <p class="meter-caption">Your character talks when the bar passes the marker.</p>
+
+        <label class="field">
+          <span class="field-row">Sensitivity <output id="sensValue">1.80</output></span>
+          <input type="range" id="sensitivity" min="0.5" max="5" step="0.1" value="1.8">
+        </label>
+        <label class="field">
+          <span class="field-row">Talk threshold <output id="threshValue">0.035</output></span>
+          <input type="range" id="threshold" min="0" max="0.2" step="0.005" value="0.035">
+        </label>
+
+        <button class="btn btn-block btn-primary" id="micToggleBtn">Start microphone</button>
+        <p class="hint">Hotkey: <kbd>Ctrl+Shift+M</kbd></p>
+      </section>
+
+      <section class="card">
+        <div class="switch-row">
+          <div>
+            <h2>Animations</h2>
+            <p class="hint">Pause to freeze your character on its idle pose.</p>
+          </div>
+          <label class="switch" title="Pause animations (Ctrl+Shift+A)">
+            <input type="checkbox" id="pauseAnimations">
+            <span class="switch-track"></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>OBS browser source</h2>
+        <div class="url-row">
+          <input type="text" id="overlayUrl" readonly aria-label="Overlay URL">
+          <button class="btn" id="copyUrlBtn">Copy</button>
+        </div>
+        <p class="notice notice-error" id="overlayError" hidden></p>
+        <ol class="steps">
+          <li>In OBS, add a <strong>Browser</strong> source.</li>
+          <li>Paste the URL above, set size to <strong>1024 × 1024</strong>.</li>
+          <li>The background is transparent. Leave audio control off.</li>
+        </ol>
+        <button class="btn btn-block" id="openOverlayBtn">Open in browser</button>
+      </section>
+    </aside>
   </div>
 
-  <script type="module" src="renderer.js"></script>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <!-- Import dialog -->
+  <div class="modal-overlay" id="importModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="importTitle">
+      <header class="modal-header">
+        <h3 id="importTitle">Import character</h3>
+        <button class="icon-btn" id="importModalClose" aria-label="Close">&times;</button>
+      </header>
+      <div class="modal-body">
+        <label class="field">
+          <span>Character folder</span>
+          <div class="url-row">
+            <input type="text" id="sourcePath" readonly placeholder="Choose a folder with idle.png and talking.png">
+            <button class="btn" id="browseBtn">Browse…</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>Display name</span>
+          <input type="text" id="characterName" placeholder="Shown in ElderPNG">
+        </label>
+        <label class="field">
+          <span>Library folder name <em>(optional)</em></span>
+          <input type="text" id="folderName" placeholder="Defaults to the source folder name">
+        </label>
+        <p class="notice" id="importHint">Your original folder is left untouched. Files are copied into ElderPNG's library.</p>
+      </div>
+      <footer class="modal-footer">
+        <button class="btn" id="importCancel">Cancel</button>
+        <button class="btn btn-primary" id="importConfirm" disabled>Add to library</button>
+      </footer>
+    </div>
+  </div>
+
+  <script src="renderer.js"></script>
 </body>
 </html>

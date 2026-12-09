@@ -1,606 +1,576 @@
-const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, screen, globalShortcut, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, globalShortcut, shell, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
-const Store = require('electron-store');
-const { WebSocketServer } = require('ws');
-const { spawn } = require('child_process');
+const { WebSocketServer, WebSocket } = require('ws');
 
-// Initialize settings store
-const store = new Store({
-  name: 'settings',
-  defaults: {
-    microphone: {
-      deviceId: 'default',
-      sensitivity: 1.8,
-      threshold: 0.035,
-    },
-    overlay: {
-      port: 17843,
-      autoStart: false,
-      animationsPaused: false,
-    },
-    character: {
-      selectedFolder: '',
-      currentExpression: 'idle',
-      expressions: {
-        happy: '',
-        angry: '',
-        sad: '',
-        surprised: '',
-      },
-    },
-    window: {
-      bounds: { width: 1040, height: 720 },
-      minimizedToTray: true,
-    },
-    hotkeys: {
-      toggleMic: 'Ctrl+Shift+M',
-      toggleAnimations: 'Ctrl+Shift+A',
-      expressionHappy: 'Ctrl+Shift+1',
-      expressionAngry: 'Ctrl+Shift+2',
-      expressionSad: 'Ctrl+Shift+3',
-      expressionSurprised: 'Ctrl+Shift+4',
-    },
-    theme: 'dark',
+app.setAppUserModelId('com.elderflowa.elderpng');
+
+// ---------------------------------------------------------------------------
+// Settings store
+// A tiny JSON store. It replaces `electron-store`, which is ESM-only since v9
+// and can't be loaded with require() from this CommonJS main process.
+// ---------------------------------------------------------------------------
+const DEFAULT_SETTINGS = {
+  microphone: { deviceId: 'default', sensitivity: 1.8, threshold: 0.035 },
+  overlay: { port: 17843, animationsPaused: false },
+  character: { selectedFolder: '', currentExpression: 'idle' },
+  window: { bounds: { width: 1120, height: 740 }, minimizedToTray: true },
+  hotkeys: {
+    toggleMic: 'Ctrl+Shift+M',
+    toggleAnimations: 'Ctrl+Shift+A',
+    expressionHappy: 'Ctrl+Shift+1',
+    expressionAngry: 'Ctrl+Shift+2',
+    expressionSad: 'Ctrl+Shift+3',
+    expressionSurprised: 'Ctrl+Shift+4',
   },
-});
+};
 
-// Character library path
-const libraryRoot = path.join(app.getPath('appData'), 'ElderPNG', 'Characters');
-const charactersConfigPath = path.join(app.getPath('appData'), 'ElderPNG', 'characters.json');
+const isPlainObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
 
-// Ensure directories exist
-if (!fs.existsSync(libraryRoot)) {
-  fs.mkdirSync(libraryRoot, { recursive: true });
+function mergeDeep(base, extra) {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(extra || {})) {
+    out[k] = isPlainObject(v) && isPlainObject(base[k]) ? mergeDeep(base[k], v) : v;
+  }
+  return out;
 }
 
-// State
-let mainWindow = null;
-let overlayServer = null;
-let tray = null;
-let audioProcessor = null;
-let currentCharacter = null;
-let isMicActive = false;
-let animationsPaused = false;
-let currentExpression = 'idle';
-let expressionTimeout = null;
-
-// Create main window
-function createMainWindow() {
-  const bounds = store.get('window.bounds');
-  mainWindow = new BrowserWindow({
-    width: bounds.width,
-    height: bounds.height,
-    minWidth: 900,
-    minHeight: 620,
-    x: bounds.x,
-    y: bounds.y,
-    title: 'ElderPNG',
-    backgroundColor: '#101117',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-    show: false,
-    icon: path.join(__dirname, 'assets/icon.png'),
-  });
-
-  mainWindow.loadFile(path.join(__dirname, 'renderer/index.html'));
-
-  mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
-  });
-
-  mainWindow.on('close', (e) => {
-    if (!app.isQuitting && store.get('window.minimizedToTray')) {
-      e.preventDefault();
-      mainWindow.hide();
+class Store {
+  constructor(name, defaults) {
+    this.file = path.join(app.getPath('userData'), `${name}.json`);
+    let saved = {};
+    try {
+      saved = JSON.parse(fs.readFileSync(this.file, 'utf-8'));
+    } catch {
+      // first run or unreadable file: start from defaults
     }
-  });
+    this.data = mergeDeep(defaults, isPlainObject(saved) ? saved : {});
+    this.timer = null;
+  }
 
-  mainWindow.on('resize', () => {
-    if (!mainWindow.isMaximized()) {
-      store.set('window.bounds', mainWindow.getBounds());
+  get store() {
+    return this.data;
+  }
+
+  get(key, fallback) {
+    let node = this.data;
+    for (const part of key.split('.')) {
+      if (node == null || typeof node !== 'object' || !(part in node)) return fallback;
+      node = node[part];
     }
-  });
+    return node;
+  }
 
-  mainWindow.on('move', () => {
-    if (!mainWindow.isMaximized()) {
-      store.set('window.bounds', mainWindow.getBounds());
+  set(key, value) {
+    const parts = key.split('.');
+    let node = this.data;
+    for (const part of parts.slice(0, -1)) {
+      if (!isPlainObject(node[part])) node[part] = {};
+      node = node[part];
     }
-  });
+    node[parts[parts.length - 1]] = value;
+    this.scheduleSave();
+  }
 
-  return mainWindow;
-}
+  scheduleSave() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.flush(), 250);
+  }
 
-// Create system tray
-function createTray() {
-  const iconPath = path.join(__dirname, 'assets/icon.png');
-  let icon = nativeImage.createFromPath(iconPath);
-  icon = icon.resize({ width: 16, height: 16 });
-
-  tray = new Tray(icon);
-  tray.setToolTip('ElderPNG');
-
-  const updateTrayMenu = () => {
-    const characters = loadCharacters();
-    const characterItems = characters.map(c => ({
-      label: c.name,
-      type: 'radio',
-      checked: currentCharacter && c.folder === currentCharacter.folder,
-      click: () => selectCharacter(c.folder),
-    }));
-
-    const contextMenu = Menu.buildFromTemplate([
-      { label: 'Open ElderPNG', click: () => mainWindow?.show() },
-      { type: 'separator' },
-      { label: 'Switch Character', submenu: characterItems.length > 0 ? characterItems : [{ label: 'No characters', enabled: false }] },
-      { type: 'separator' },
-      {
-        label: isMicActive ? 'Stop Microphone' : 'Start Microphone',
-        click: () => toggleMicrophone()
-      },
-      {
-        label: animationsPaused ? 'Resume Animations' : 'Pause Animations',
-        click: () => toggleAnimations()
-      },
-      { type: 'separator' },
-      { label: 'Exit', click: () => { app.isQuitting = true; app.quit(); } },
-    ]);
-
-    tray.setContextMenu(contextMenu);
-  };
-
-  updateTrayMenu();
-  tray.on('double-click', () => mainWindow?.show());
-
-  return updateTrayMenu;
-}
-
-// Load characters from library
-function loadCharacters() {
-  try {
-    if (!fs.existsSync(charactersConfigPath)) return [];
-    const data = fs.readFileSync(charactersConfigPath, 'utf-8');
-    return JSON.parse(data);
-  } catch {
-    return [];
+  flush() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      const tmp = `${this.file}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
+      fs.renameSync(tmp, this.file);
+    } catch (err) {
+      console.error('Failed to save settings:', err);
+    }
   }
 }
 
-// Save characters to library
-function saveCharacters(characters) {
-  fs.writeFileSync(charactersConfigPath, JSON.stringify(characters, null, 2));
+// ---------------------------------------------------------------------------
+// Single instance: closing the window only hides it to the tray, so launching
+// the app again would otherwise crash trying to bind the overlay port twice.
+// ---------------------------------------------------------------------------
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  start();
 }
 
-// Select character
-function selectCharacter(folder) {
-  const characters = loadCharacters();
-  const character = characters.find(c => c.folder === folder);
-  if (character) {
+function start() {
+  const store = new Store('settings', DEFAULT_SETTINGS);
+
+  const dataRoot = path.join(app.getPath('appData'), 'ElderPNG');
+  const libraryRoot = path.join(dataRoot, 'Characters');
+  const charactersConfigPath = path.join(dataRoot, 'characters.json');
+  fs.mkdirSync(libraryRoot, { recursive: true });
+
+  const STATE_FILES = ['idle', 'talking', 'idle-blink', 'talking-blink', 'happy', 'angry', 'sad', 'surprised'];
+
+  // State
+  let mainWindow = null;
+  let tray = null;
+  let wss = null;
+  let httpServer = null;
+  let overlayStatus = { ok: false, port: store.get('overlay.port'), error: null };
+  let currentCharacter = null;
+  let isMicActive = false;
+  let animationsPaused = store.get('overlay.animationsPaused', false);
+  let currentExpression = 'idle';
+  let lastLevel = 0;
+  let expressionTimeout = null;
+
+  const sendToRenderer = (channel, payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+  };
+
+  // -------------------------------------------------------------------------
+  // Window
+  // -------------------------------------------------------------------------
+  function createMainWindow() {
+    const bounds = store.get('window.bounds');
+    mainWindow = new BrowserWindow({
+      width: bounds.width,
+      height: bounds.height,
+      x: bounds.x,
+      y: bounds.y,
+      minWidth: 900,
+      minHeight: 620,
+      title: 'ElderPNG',
+      backgroundColor: '#0f1015',
+      autoHideMenuBar: true,
+      show: false,
+      icon: path.join(__dirname, 'assets/icon.png'),
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        // The mic is analysed in this window. Keep it running while the window
+        // is hidden to the tray, and let AudioContext start without a click
+        // (the mic can be toggled by a global hotkey).
+        backgroundThrottling: false,
+        autoplayPolicy: 'no-user-gesture-required',
+      },
+    });
+
+    mainWindow.loadFile(path.join(__dirname, 'renderer/index.html'));
+    mainWindow.once('ready-to-show', () => mainWindow.show());
+
+    mainWindow.on('close', (e) => {
+      if (!app.isQuitting && store.get('window.minimizedToTray')) {
+        e.preventDefault();
+        mainWindow.hide();
+      }
+    });
+
+    const saveBounds = () => {
+      if (!mainWindow.isMaximized() && !mainWindow.isMinimized()) {
+        store.set('window.bounds', mainWindow.getBounds());
+      }
+    };
+    mainWindow.on('resize', saveBounds);
+    mainWindow.on('move', saveBounds);
+  }
+
+  function showMainWindow() {
+    if (!mainWindow || mainWindow.isDestroyed()) return createMainWindow();
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+
+  app.on('second-instance', showMainWindow);
+
+  // -------------------------------------------------------------------------
+  // Characters
+  // -------------------------------------------------------------------------
+  function loadCharacters() {
+    let list = [];
+    try {
+      list = JSON.parse(fs.readFileSync(charactersConfigPath, 'utf-8'));
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(list)) return [];
+    // Report which state images each character actually has.
+    return list.map((c) => ({
+      ...c,
+      states: STATE_FILES.filter((s) => fs.existsSync(path.join(c.path, `${s}.png`))),
+    }));
+  }
+
+  function saveCharacters(characters) {
+    const plain = characters.map(({ name, folder, path: p }) => ({ name, folder, path: p }));
+    fs.mkdirSync(dataRoot, { recursive: true });
+    fs.writeFileSync(charactersConfigPath, JSON.stringify(plain, null, 2));
+  }
+
+  function selectCharacter(folder) {
+    const character = loadCharacters().find((c) => c.folder === folder);
+    if (!character) return null;
     currentCharacter = character;
     store.set('character.selectedFolder', folder);
-    mainWindow?.webContents.send('character-selected', character);
-    createTray(); // Update tray menu
-  }
-}
-
-// Import character folder
-async function importCharacter(sourcePath, displayName, folderName) {
-  const characters = loadCharacters();
-  const sourceName = path.basename(sourcePath);
-  const requested = folderName || sourceName;
-
-  // Sanitize folder name
-  const sanitized = requested.replace(/[<>:"/\\|?*]/g, '_');
-  const destPath = path.join(libraryRoot, sanitized);
-
-  // Check for conflicts
-  if (fs.existsSync(destPath) || characters.some(c => c.folder.toLowerCase() === sanitized.toLowerCase())) {
-    throw new Error('That library folder already exists. Choose another folder name.');
+    broadcast({ type: 'character', folder });
+    sendToRenderer('character-selected', character);
+    updateTrayMenu();
+    return character;
   }
 
-  // Copy directory recursively
-  fs.mkdirSync(libraryRoot, { recursive: true });
-  copyDirectory(sourcePath, destPath);
-
-  const character = {
-    name: displayName || sourceName,
-    folder: sanitized,
-    path: destPath,
-  };
-
-  characters.push(character);
-  saveCharacters(characters);
-
-  return character;
-}
-
-function copyDirectory(src, dst) {
-  fs.mkdirSync(dst, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const srcPath = path.join(src, entry.name);
-    const dstPath = path.join(dst, entry.name);
-    if (entry.isDirectory()) {
-      copyDirectory(srcPath, dstPath);
-    } else {
-      fs.copyFileSync(srcPath, dstPath);
+  function copyDirectory(src, dst) {
+    fs.mkdirSync(dst, { recursive: true });
+    for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+      const from = path.join(src, entry.name);
+      const to = path.join(dst, entry.name);
+      if (entry.isDirectory()) copyDirectory(from, to);
+      else if (entry.isFile()) fs.copyFileSync(from, to);
     }
   }
-}
 
-// Start overlay HTTP + WebSocket server
-function startOverlayServer(port = 17843) {
-  if (overlayServer) return overlayServer;
-
-  // Create HTTP server
-  const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, `http://127.0.0.1:${port}`);
-    const pathname = url.pathname;
-
-    try {
-      // Character API endpoint
-      if (pathname === '/character') {
-        res.setHeader('Content-Type', 'application/json');
-        res.setHeader('Cache-Control', 'no-store');
-        res.end(JSON.stringify({ folder: currentCharacter?.folder || '' }));
-        return;
-      }
-
-      // Determine file to serve
-      let filePath;
-      if (pathname.startsWith('/characters/')) {
-        // Serve character files from library
-        const parts = pathname.split('/').filter(Boolean);
-        if (parts.length >= 3) {
-          const folder = decodeURIComponent(parts[1]);
-          const file = decodeURIComponent(parts[2]);
-          // Security: prevent directory traversal
-          const safeFolder = path.basename(folder);
-          const safeFile = path.basename(file);
-          filePath = path.join(libraryRoot, safeFolder, safeFile);
-        }
-      } else {
-        // Serve overlay files from overlay directory
-        const file = pathname === '/' ? 'index.html' : pathname.slice(1);
-        const safeFile = path.basename(file);
-        filePath = path.join(__dirname, 'overlay', safeFile);
-      }
-
-      if (!filePath || !fs.existsSync(filePath)) {
-        res.statusCode = 404;
-        res.end('Not found');
-        return;
-      }
-
-      // Determine content type
-      const ext = path.extname(filePath).toLowerCase();
-      const contentTypes = {
-        '.html': 'text/html; charset=utf-8',
-        '.png': 'image/png',
-        '.jpg': 'image/jpeg',
-        '.jpeg': 'image/jpeg',
-        '.svg': 'image/svg+xml',
-        '.js': 'application/javascript',
-        '.css': 'text/css',
-        '.json': 'application/json',
-        '.webp': 'image/webp',
-      };
-      const contentType = contentTypes[ext] || 'application/octet-stream';
-
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Cache-Control', 'no-store');
-
-      const data = await fs.promises.readFile(filePath);
-      res.end(data);
-    } catch (err) {
-      console.error('HTTP server error:', err);
-      res.statusCode = 500;
-      res.end('Internal server error');
+  function importCharacter(sourcePath, displayName, folderName) {
+    if (!sourcePath || !fs.existsSync(sourcePath) || !fs.statSync(sourcePath).isDirectory()) {
+      throw new Error('That folder could not be found.');
     }
-  });
-
-  // Attach WebSocket server
-  overlayServer = new WebSocketServer({ server });
-
-  overlayServer.on('connection', (ws) => {
-    console.log('Overlay client connected');
-
-    // Send initial character data
-    if (currentCharacter) {
-      ws.send(JSON.stringify({ type: 'character', folder: currentCharacter.folder }));
+    if (!fs.existsSync(path.join(sourcePath, 'idle.png'))) {
+      throw new Error('This folder has no idle.png. Every character needs at least idle.png and talking.png.');
     }
 
-    ws.on('close', () => {
-      console.log('Overlay client disconnected');
-    });
-  });
+    const characters = loadCharacters();
+    const sourceName = path.basename(sourcePath);
+    const sanitized = (folderName || sourceName).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().replace(/^\.+/, '');
+    if (!sanitized) throw new Error('Choose a valid library folder name.');
 
-  overlayServer.on('error', (err) => {
-    console.error('Overlay server error:', err);
-  });
-
-  // Start HTTP server
-  server.listen(port, '127.0.0.1', () => {
-    console.log(`Overlay server running on http://127.0.0.1:${port}`);
-    console.log(`WebSocket available at ws://127.0.0.1:${port}`);
-  });
-
-  // Store server reference for cleanup
-  overlayServer.httpServer = server;
-
-  return overlayServer;
-}
-
-// Publish audio level to overlay clients
-function publishLevel(level) {
-  if (!overlayServer) return;
-
-  const data = JSON.stringify({
-    type: 'level',
-    level: animationsPaused ? -1 : level,
-    expression: currentExpression,
-  });
-
-  overlayServer.clients.forEach(client => {
-    if (client.readyState === 1) { // OPEN
-      client.send(data);
+    const destPath = path.join(libraryRoot, sanitized);
+    if (fs.existsSync(destPath) || characters.some((c) => c.folder.toLowerCase() === sanitized.toLowerCase())) {
+      throw new Error('That library folder already exists. Choose another folder name.');
     }
-  });
-}
 
-// Audio processing using node-ffi or native module would be better,
-// but for simplicity we'll spawn a small helper process
-function startMicrophone(deviceId, sensitivity, threshold) {
-  stopMicrophone();
-
-  // Use a simple approach: spawn a Node script that uses Web Audio API via headless Chrome
-  // For now, we'll simulate with a placeholder that the renderer can use
-  // In production, you'd use a proper native audio module
-
-  isMicActive = true;
-  mainWindow?.webContents.send('mic-status', { active: true });
-
-  // Tell renderer to start audio capture
-  mainWindow?.webContents.send('start-audio-capture', { deviceId, sensitivity, threshold });
-}
-
-function stopMicrophone() {
-  if (!isMicActive) return;
-
-  isMicActive = false;
-  mainWindow?.webContents.send('mic-status', { active: false });
-  mainWindow?.webContents.send('stop-audio-capture');
-  publishLevel(0);
-}
-
-function toggleMicrophone() {
-  if (isMicActive) {
-    stopMicrophone();
-  } else {
-    const settings = store.get('microphone');
-    startMicrophone(settings.deviceId, settings.sensitivity, settings.threshold);
+    copyDirectory(sourcePath, destPath);
+    const character = { name: (displayName || sourceName).trim(), folder: sanitized, path: destPath };
+    saveCharacters([...characters, character]);
+    return character;
   }
-}
 
-function toggleAnimations() {
-  animationsPaused = !animationsPaused;
-  store.set('overlay.animationsPaused', animationsPaused);
-  publishLevel(animationsPaused ? -1 : 0);
-  mainWindow?.webContents.send('animations-paused', animationsPaused);
-}
+  function deleteCharacter(folder) {
+    const characters = loadCharacters();
+    const target = characters.find((c) => c.folder === folder);
+    if (!target) return false;
 
-function setExpression(expr) {
-  currentExpression = expr;
-  store.set('character.currentExpression', expr);
-  publishLevel(animationsPaused ? -1 : 0); // Trigger re-render with new expression
-
-  // Auto-revert to idle after 2 seconds for momentary expressions
-  if (expressionTimeout) clearTimeout(expressionTimeout);
-  if (expr !== 'idle') {
-    expressionTimeout = setTimeout(() => {
-      currentExpression = 'idle';
-      store.set('character.currentExpression', 'idle');
-      publishLevel(animationsPaused ? -1 : 0);
-      mainWindow?.webContents.send('expression-changed', 'idle');
-    }, 2000);
-  }
-  mainWindow?.webContents.send('expression-changed', expr);
-}
-
-// Register global hotkeys
-function registerHotkeys() {
-  const hotkeys = store.get('hotkeys');
-
-  globalShortcut.unregisterAll();
-
-  Object.entries(hotkeys).forEach(([action, accelerator]) => {
-    if (!accelerator) return;
-
-    try {
-      globalShortcut.register(accelerator, () => {
-        switch (action) {
-          case 'toggleMic':
-            toggleMicrophone();
-            break;
-          case 'toggleAnimations':
-            toggleAnimations();
-            break;
-          case 'expressionHappy':
-            setExpression('happy');
-            break;
-          case 'expressionAngry':
-            setExpression('angry');
-            break;
-          case 'expressionSad':
-            setExpression('sad');
-            break;
-          case 'expressionSurprised':
-            setExpression('surprised');
-            break;
-        }
-      });
-    } catch (err) {
-      console.error(`Failed to register hotkey ${action}: ${accelerator}`, err);
+    // Only ever delete inside the library.
+    const resolved = path.resolve(target.path);
+    if (path.dirname(resolved) === path.resolve(libraryRoot)) {
+      fs.rmSync(resolved, { recursive: true, force: true });
     }
-  });
-}
+    saveCharacters(characters.filter((c) => c.folder !== folder));
 
-// IPC handlers
-ipcMain.handle('get-settings', () => store.store);
-ipcMain.handle('set-setting', (_, key, value) => {
-  store.set(key, value);
-  if (key.startsWith('hotkeys.')) registerHotkeys();
-  return true;
-});
-
-ipcMain.handle('select-folder', async () => {
-  const result = await dialog.showOpenDialog(mainWindow, {
-    properties: ['openDirectory'],
-    title: 'Choose a character folder containing PNG state images',
-  });
-  if (!result.canceled && result.filePaths.length > 0) {
-    return result.filePaths[0];
-  }
-  return null;
-});
-
-ipcMain.handle('minimize-window', () => {
-  mainWindow?.minimize();
-});
-
-ipcMain.handle('hide-window', () => {
-  mainWindow?.hide();
-});
-
-ipcMain.handle('maximize-window', () => {
-  if (mainWindow?.isMaximized()) {
-    mainWindow.unmaximize();
-  } else {
-    mainWindow?.maximize();
-  }
-});
-
-ipcMain.handle('get-characters', () => loadCharacters());
-ipcMain.handle('select-character', (_, folder) => selectCharacter(folder));
-ipcMain.handle('import-character', async (_, sourcePath, displayName, folderName) => {
-  return importCharacter(sourcePath, displayName, folderName);
-});
-ipcMain.handle('delete-character', async (_, folder) => {
-  const characters = loadCharacters();
-  const index = characters.findIndex(c => c.folder === folder);
-  if (index !== -1) {
-    const character = characters[index];
-    // Delete folder
-    if (fs.existsSync(character.path)) {
-      fs.rmSync(character.path, { recursive: true, force: true });
-    }
-    characters.splice(index, 1);
-    saveCharacters(characters);
     if (currentCharacter?.folder === folder) {
       currentCharacter = null;
       store.set('character.selectedFolder', '');
+      broadcast({ type: 'character', folder: '' });
+      sendToRenderer('character-selected', null);
     }
-    createTray();
+    updateTrayMenu();
     return true;
   }
-  return false;
-});
 
-ipcMain.handle('get-audio-devices', async () => {
-  // This would need a proper audio device enumeration
-  // For now return empty - renderer will use getUserMedia
-  return [];
-});
+  // -------------------------------------------------------------------------
+  // Overlay server (HTTP + WebSocket) for the OBS browser source
+  // -------------------------------------------------------------------------
+  const CONTENT_TYPES = {
+    '.html': 'text/html; charset=utf-8',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.svg': 'image/svg+xml',
+    '.js': 'application/javascript',
+    '.css': 'text/css',
+    '.json': 'application/json',
+    '.webp': 'image/webp',
+  };
 
-ipcMain.handle('start-microphone', (_, settings) => {
-  store.set('microphone', settings);
-  startMicrophone(settings.deviceId, settings.sensitivity, settings.threshold);
-});
-
-ipcMain.handle('stop-microphone', () => {
-  stopMicrophone();
-});
-
-ipcMain.handle('toggle-microphone', () => {
-  toggleMicrophone();
-});
-
-ipcMain.handle('get-mic-status', () => ({ active: isMicActive }));
-
-ipcMain.handle('publish-level', (_, level) => {
-  publishLevel(level);
-});
-
-ipcMain.handle('set-expression', (_, expr) => {
-  setExpression(expr);
-});
-
-ipcMain.handle('get-current-character', () => currentCharacter);
-
-ipcMain.handle('open-overlay-preview', () => {
-  const port = store.get('overlay.port');
-  shell.openExternal(`http://127.0.0.1:${port}/overlay.html`);
-});
-
-ipcMain.handle('copy-overlay-url', () => {
-  const port = store.get('overlay.port');
-  const url = `http://127.0.0.1:${port}/overlay.html`;
-  require('electron').clipboard.writeText(url);
-  return url;
-});
-
-// App lifecycle
-app.whenReady().then(() => {
-  createMainWindow();
-  const updateTray = createTray();
-  startOverlayServer(store.get('overlay.port'));
-  registerHotkeys();
-
-  // Load saved character
-  const savedFolder = store.get('character.selectedFolder');
-  if (savedFolder) {
-    selectCharacter(savedFolder);
+  function resolveRequestFile(pathname) {
+    if (pathname.startsWith('/characters/')) {
+      const parts = pathname.split('/').filter(Boolean);
+      if (parts.length !== 3) return null;
+      return path.join(libraryRoot, path.basename(decodeURIComponent(parts[1])), path.basename(decodeURIComponent(parts[2])));
+    }
+    // "/" and "/overlay.html" both serve the overlay page.
+    if (pathname === '/' || pathname === '/overlay.html') return path.join(__dirname, 'overlay', 'index.html');
+    return path.join(__dirname, 'overlay', path.basename(decodeURIComponent(pathname)));
   }
 
-  // Load animations paused state
-  animationsPaused = store.get('overlay.animationsPaused', false);
+  function startOverlayServer(port) {
+    overlayStatus = { ok: false, port, error: null };
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
-  });
-});
+    httpServer = http.createServer(async (req, res) => {
+      try {
+        const { pathname } = new URL(req.url, `http://127.0.0.1:${port}`);
+        res.setHeader('Cache-Control', 'no-store');
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
-});
+        if (pathname === '/character') {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ folder: currentCharacter?.folder || '' }));
+          return;
+        }
 
-app.on('before-quit', () => {
-  app.isQuitting = true;
-  globalShortcut.unregisterAll();
-  stopMicrophone();
-  if (overlayServer) {
-    overlayServer.close();
-    if (overlayServer.httpServer) {
-      overlayServer.httpServer.close();
+        const filePath = resolveRequestFile(pathname);
+        if (!filePath || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+          res.statusCode = 404;
+          res.end('Not found');
+          return;
+        }
+
+        res.setHeader('Content-Type', CONTENT_TYPES[path.extname(filePath).toLowerCase()] || 'application/octet-stream');
+        res.end(await fs.promises.readFile(filePath));
+      } catch (err) {
+        console.error('Overlay HTTP error:', err);
+        res.statusCode = 500;
+        res.end('Internal server error');
+      }
+    });
+
+    // Without this, a port clash is an uncaught exception that kills the app.
+    httpServer.on('error', (err) => {
+      console.error('Overlay server error:', err);
+      overlayStatus = {
+        ok: false,
+        port,
+        error: err.code === 'EADDRINUSE' ? `Port ${port} is already in use by another program.` : err.message,
+      };
+      sendToRenderer('overlay-status', overlayStatus);
+    });
+
+    httpServer.listen(port, '127.0.0.1', () => {
+      overlayStatus = { ok: true, port, error: null };
+      sendToRenderer('overlay-status', overlayStatus);
+      console.log(`Overlay server running on http://127.0.0.1:${port}`);
+    });
+
+    wss = new WebSocketServer({ server: httpServer });
+    wss.on('error', () => {});
+    wss.on('connection', (ws) => {
+      ws.send(JSON.stringify(stateMessage()));
+    });
+  }
+
+  function stateMessage() {
+    return {
+      type: 'state',
+      folder: currentCharacter?.folder || '',
+      level: lastLevel,
+      expression: currentExpression,
+      paused: animationsPaused,
+    };
+  }
+
+  function broadcast(message) {
+    if (!wss) return;
+    const data = JSON.stringify(message);
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) client.send(data);
     }
   }
-  if (tray) {
-    tray.destroy();
-  }
-});
 
-// Handle audio level from renderer
-ipcMain.on('audio-level', (_, level) => {
-  if (!animationsPaused) {
-    publishLevel(level);
+  function publishLevel(level) {
+    lastLevel = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
+    broadcast({ type: 'level', level: lastLevel });
   }
-});
 
-// Handle expression from renderer
-ipcMain.on('trigger-expression', (_, expr) => {
-  setExpression(expr);
-});
+  // -------------------------------------------------------------------------
+  // Microphone / animation / expression state
+  // The renderer owns the actual audio capture; main tracks state and tells
+  // the renderer when to start or stop (so buttons, tray and hotkeys all work).
+  // -------------------------------------------------------------------------
+  function startMicrophone() {
+    isMicActive = true;
+    sendToRenderer('mic-status', { active: true });
+    sendToRenderer('start-audio-capture', store.get('microphone'));
+    updateTrayMenu();
+  }
+
+  function stopMicrophone() {
+    if (!isMicActive) return;
+    isMicActive = false;
+    sendToRenderer('mic-status', { active: false });
+    sendToRenderer('stop-audio-capture');
+    publishLevel(0);
+    updateTrayMenu();
+  }
+
+  function toggleMicrophone() {
+    if (isMicActive) stopMicrophone();
+    else startMicrophone();
+  }
+
+  function setAnimationsPaused(paused) {
+    animationsPaused = !!paused;
+    store.set('overlay.animationsPaused', animationsPaused);
+    broadcast({ type: 'paused', paused: animationsPaused });
+    sendToRenderer('animations-paused', animationsPaused);
+    updateTrayMenu();
+  }
+
+  function setExpression(expr) {
+    currentExpression = expr || 'idle';
+    store.set('character.currentExpression', currentExpression);
+    broadcast({ type: 'expression', expression: currentExpression });
+    sendToRenderer('expression-changed', currentExpression);
+
+    clearTimeout(expressionTimeout);
+    if (currentExpression !== 'idle') {
+      expressionTimeout = setTimeout(() => setExpression('idle'), 2000);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Tray + hotkeys
+  // -------------------------------------------------------------------------
+  function createTray() {
+    const icon = nativeImage.createFromPath(path.join(__dirname, 'assets/icon.png')).resize({ width: 16, height: 16 });
+    tray = new Tray(icon);
+    tray.setToolTip('ElderPNG');
+    tray.on('double-click', showMainWindow);
+    updateTrayMenu();
+  }
+
+  function updateTrayMenu() {
+    if (!tray || tray.isDestroyed()) return;
+    const characterItems = loadCharacters().map((c) => ({
+      label: c.name,
+      type: 'radio',
+      checked: currentCharacter?.folder === c.folder,
+      click: () => selectCharacter(c.folder),
+    }));
+
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: 'Open ElderPNG', click: showMainWindow },
+        { type: 'separator' },
+        { label: 'Switch Character', submenu: characterItems.length ? characterItems : [{ label: 'No characters', enabled: false }] },
+        { type: 'separator' },
+        { label: isMicActive ? 'Stop Microphone' : 'Start Microphone', click: toggleMicrophone },
+        { label: animationsPaused ? 'Resume Animations' : 'Pause Animations', click: () => setAnimationsPaused(!animationsPaused) },
+        { type: 'separator' },
+        { label: 'Exit', click: () => { app.isQuitting = true; app.quit(); } },
+      ])
+    );
+  }
+
+  function registerHotkeys() {
+    globalShortcut.unregisterAll();
+    const actions = {
+      toggleMic: toggleMicrophone,
+      toggleAnimations: () => setAnimationsPaused(!animationsPaused),
+      expressionHappy: () => setExpression('happy'),
+      expressionAngry: () => setExpression('angry'),
+      expressionSad: () => setExpression('sad'),
+      expressionSurprised: () => setExpression('surprised'),
+    };
+    for (const [action, accelerator] of Object.entries(store.get('hotkeys'))) {
+      if (!accelerator || !actions[action]) continue;
+      try {
+        if (!globalShortcut.register(accelerator, actions[action])) {
+          console.warn(`Hotkey ${accelerator} (${action}) is already taken by another program.`);
+        }
+      } catch (err) {
+        console.error(`Failed to register hotkey ${action}: ${accelerator}`, err);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // IPC
+  // -------------------------------------------------------------------------
+  ipcMain.handle('get-settings', () => store.store);
+  ipcMain.handle('set-setting', (_, key, value) => {
+    if (key === 'overlay.animationsPaused') {
+      setAnimationsPaused(value);
+      return true;
+    }
+    store.set(key, value);
+    if (key.startsWith('hotkeys')) registerHotkeys();
+    return true;
+  });
+  ipcMain.handle('get-app-info', () => ({
+    version: app.getVersion(),
+    platform: process.platform,
+    overlay: overlayStatus,
+    micActive: isMicActive,
+    expression: currentExpression,
+  }));
+
+  ipcMain.handle('select-folder', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openDirectory'],
+      title: 'Choose a character folder containing PNG state images',
+    });
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  });
+
+  ipcMain.handle('get-characters', () => loadCharacters());
+  ipcMain.handle('get-current-character', () => currentCharacter);
+  ipcMain.handle('select-character', (_, folder) => selectCharacter(folder));
+  ipcMain.handle('import-character', (_, sourcePath, displayName, folderName) => {
+    const character = importCharacter(sourcePath, displayName, folderName);
+    updateTrayMenu();
+    return character;
+  });
+  ipcMain.handle('delete-character', (_, folder) => deleteCharacter(folder));
+
+  ipcMain.handle('start-microphone', (_, settings) => {
+    if (settings) store.set('microphone', settings);
+    startMicrophone();
+  });
+  ipcMain.handle('stop-microphone', () => stopMicrophone());
+  ipcMain.handle('toggle-microphone', () => toggleMicrophone());
+  ipcMain.handle('get-mic-status', () => ({ active: isMicActive }));
+
+  ipcMain.handle('set-expression', (_, expr) => setExpression(expr));
+
+  ipcMain.handle('open-overlay-preview', () => shell.openExternal(`http://127.0.0.1:${overlayStatus.port}/overlay.html`));
+  ipcMain.handle('copy-overlay-url', () => {
+    const url = `http://127.0.0.1:${overlayStatus.port}/overlay.html`;
+    clipboard.writeText(url);
+    return url;
+  });
+
+  // High-frequency, fire-and-forget.
+  ipcMain.on('audio-level', (_, level) => {
+    if (isMicActive) publishLevel(level);
+  });
+
+  // -------------------------------------------------------------------------
+  // Lifecycle
+  // -------------------------------------------------------------------------
+  app.whenReady().then(() => {
+    Menu.setApplicationMenu(null);
+    createMainWindow();
+    createTray();
+    startOverlayServer(store.get('overlay.port'));
+    registerHotkeys();
+
+    const savedFolder = store.get('character.selectedFolder');
+    if (savedFolder) selectCharacter(savedFolder);
+
+    app.on('activate', showMainWindow);
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+
+  app.on('before-quit', () => {
+    app.isQuitting = true;
+    globalShortcut.unregisterAll();
+    store.flush();
+    wss?.close();
+    httpServer?.close();
+    tray?.destroy();
+  });
+}

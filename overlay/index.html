@@ -5,11 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ElderPNG Overlay</title>
   <style>
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
 
     html, body {
       width: 100%;
@@ -24,446 +20,229 @@
       height: 100vh;
       display: grid;
       place-items: center;
-      position: relative;
     }
 
-    #avatar {
+    /* Three nested layers so animations never fight over `transform`:
+       #sway  = constant idle sway
+       #react = talking squash (set from JS) and expression animations
+       #avatar = the image itself */
+    #sway, #react {
       width: 100%;
       height: 100%;
       max-width: 1024px;
       max-height: 1024px;
+      display: grid;
+      place-items: center;
+    }
+    #sway  { transform-origin: 50% 85%; animation: sway 4s ease-in-out infinite; }
+    #react { transform-origin: 50% 90%; will-change: transform; }
+
+    #avatar {
+      width: 100%;
+      height: 100%;
       object-fit: contain;
-      transform-origin: 50% 75%;
-      will-change: transform;
       filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.3));
-      transition: filter 200ms ease;
+      opacity: 0;
+      transition: opacity 200ms ease;
     }
+    #avatar.ready { opacity: 1; }
 
-    /* Idle sway animation */
     @keyframes sway {
-      0%, 100% { transform: rotate(-1deg) translateY(0) scale(1); }
-      50% { transform: rotate(1deg) translateY(-0.6%) scale(1); }
+      0%, 100% { transform: rotate(-0.8deg) translateY(0); }
+      50%      { transform: rotate(0.8deg) translateY(-0.6%); }
     }
 
-    /* Talking animation - bounce/squash */
-    @keyframes talk {
-      0% { transform: rotate(var(--rot, 0deg)) translateY(0) scale(1, 1); }
-      25% { transform: rotate(var(--rot, 0deg)) translateY(-4%) scale(1.05, 0.92); }
-      50% { transform: rotate(var(--rot, 0deg)) translateY(-2%) scale(1.02, 0.96); }
-      75% { transform: rotate(var(--rot, 0deg)) translateY(-3%) scale(1.04, 0.93); }
-      100% { transform: rotate(var(--rot, 0deg)) translateY(0) scale(1, 1); }
+    @keyframes expr-happy {
+      0%, 100% { transform: translateY(0) scale(1, 1); }
+      35%      { transform: translateY(-5%) scale(1.04, 0.97); }
+      60%      { transform: translateY(0) scale(1.05, 0.94); }
     }
-
-    /* Expression animations */
-    @keyframes popIn {
-      0% { transform: scale(0.8); opacity: 0; }
-      50% { transform: scale(1.1); }
-      100% { transform: scale(1); opacity: 1; }
-    }
-
-    @keyframes shake {
+    @keyframes expr-angry {
       0%, 100% { transform: translateX(0); }
-      25% { transform: translateX(-6px); }
-      75% { transform: translateX(6px); }
+      20%, 60% { transform: translateX(-1.2%); }
+      40%, 80% { transform: translateX(1.2%); }
+    }
+    @keyframes expr-sad {
+      0%   { transform: translateY(0) scale(1); }
+      100% { transform: translateY(2.5%) scale(0.97, 0.96); }
+    }
+    @keyframes expr-surprised {
+      0%   { transform: scale(1); }
+      30%  { transform: translateY(-3%) scale(1.09, 1.09); }
+      100% { transform: translateY(-1%) scale(1.03, 1.03); }
     }
 
-    @keyframes bounce {
-      0%, 100% { transform: translateY(0) scale(1); }
-      50% { transform: translateY(-15px) scale(1.05, 0.95); }
-    }
+    #react.expr-happy     { animation: expr-happy 0.55s ease-out; }
+    #react.expr-angry     { animation: expr-angry 0.35s linear 2; }
+    #react.expr-sad       { animation: expr-sad 0.6s ease-out forwards; }
+    #react.expr-surprised { animation: expr-surprised 0.4s ease-out forwards; }
 
-    #avatar.idle {
-      animation: sway 3.9s ease-in-out infinite;
-    }
+    body.paused #sway,
+    body.paused #react { animation: none !important; transform: none !important; }
 
-    #avatar.talking {
-      animation: talk 0.18s ease-in-out infinite alternate, sway 3.9s ease-in-out infinite;
-    }
-
-    #avatar.expression-happy {
-      animation: bounce 0.5s ease-out, sway 3.9s ease-in-out infinite;
-    }
-
-    #avatar.expression-angry {
-      animation: shake 0.1s ease-in-out 3, sway 3.9s ease-in-out infinite;
-    }
-
-    #avatar.expression-sad {
-      animation: popIn 0.4s ease-out, sway 3.9s ease-in-out infinite;
-    }
-
-    #avatar.expression-surprised {
-      animation: bounce 0.3s ease-out, popIn 0.2s ease-out, sway 3.9s ease-in-out infinite;
-    }
-
-    /* Paused state */
-    body.paused #avatar {
-      animation: none !important;
-    }
-
-    /* Blink overlay - we'll handle this via JS for more control */
-    #avatar.blink {
-      /* Blink handled by JS swapping images */
-    }
-
-    /* Hint for debugging */
     #hint {
       position: fixed;
       bottom: 12px;
       left: 12px;
       font-size: 11px;
-      color: rgba(255, 255, 255, 0.5);
-      background: rgba(0, 0, 0, 0.5);
+      color: rgba(255, 255, 255, 0.7);
+      background: rgba(0, 0, 0, 0.55);
       padding: 6px 10px;
       border-radius: 6px;
       pointer-events: none;
-      z-index: 100;
       display: none;
     }
-
-    body.debug #hint {
-      display: block;
-    }
-
-    /* Loading state */
-    #avatar.loading {
-      opacity: 0.3;
-    }
-
-    #avatar.loaded {
-      opacity: 1;
-      transition: opacity 300ms ease;
-    }
+    body.debug #hint { display: block; }
   </style>
 </head>
 <body>
   <div id="stage">
-    <img id="avatar" alt="ElderPNG character" class="idle loading">
-    <div id="hint"></div>
+    <div id="sway"><div id="react"><img id="avatar" alt=""></div></div>
   </div>
+  <div id="hint"></div>
 
   <script>
-    // Configuration from URL params
-    const params = new URLSearchParams(window.location.search);
-    const AUTO_CONNECT = params.has('auto');
+    const params = new URLSearchParams(location.search);
     const DEBUG = params.has('debug');
-    const SENSITIVITY = parseFloat(params.get('sens')) || 1.0;
-    const THRESHOLD = parseFloat(params.get('thresh')) || 0.13;
-
     if (DEBUG) document.body.classList.add('debug');
 
     const avatar = document.getElementById('avatar');
+    const react = document.getElementById('react');
     const hint = document.getElementById('hint');
-    const stage = document.getElementById('stage');
 
-    // State
+    // The main app already applies the mic threshold; anything above this
+    // (with a little hysteresis) counts as "talking".
+    const TALK_ON = 0.06;
+    const TALK_OFF = 0.03;
+
+    const STATES = ['idle', 'talking', 'idle-blink', 'talking-blink', 'happy', 'angry', 'sad', 'surprised'];
+    const EXPRESSIONS = ['happy', 'angry', 'sad', 'surprised'];
+
+    let folder = null;          // null = nothing loaded yet
     let level = 0;
-    let basePath = '';
-    let blinkTimer = null;
-    let nextBlink = 0;
+    let smooth = 0;
+    let talking = false;
     let paused = false;
-    let currentExpression = 'idle';
-    let expressionTimer = null;
-    let ws = null;
-    let reconnectTimer = null;
-    let lastFolder = '';
-    let imagesLoaded = new Set();
-    let isInitialized = false;
+    let expression = 'idle';
+    let blinking = false;
+    let loaded = new Set();     // state names whose image exists for this character
+    let currentImage = '';
+    let loadToken = 0;
 
-    // Image cache for instant switching
-    const imageCache = new Map();
+    const say = (msg) => { hint.textContent = msg; if (DEBUG) console.log('[ElderPNG overlay]', msg); };
+    const imageUrl = (state) => `/characters/${encodeURIComponent(folder)}/${state}.png`;
 
-    // PNG state names we support
-    const STATES = {
-      idle: 'idle.png',
-      talking: 'talking.png',
-      'idle-blink': 'idle-blink.png',
-      'talking-blink': 'talking-blink.png',
-      happy: 'happy.png',
-      angry: 'angry.png',
-      sad: 'sad.png',
-      surprised: 'surprised.png',
-    };
+    async function loadCharacter(newFolder) {
+      if (newFolder === folder) return;
+      folder = newFolder;
+      const token = ++loadToken;
+      loaded = new Set();
+      currentImage = '';
+      avatar.classList.remove('ready');
+      avatar.removeAttribute('src');
+      if (!folder) { say('No character selected'); return; }
 
-    function log(msg) {
-      if (DEBUG) {
-        hint.textContent = msg;
-        console.log('[ElderPNG Overlay]', msg);
-      }
-    }
-
-    function setHint(msg) {
-      hint.textContent = msg;
-    }
-
-    // Preload an image
-    function preloadImage(url) {
-      if (imageCache.has(url)) return imageCache.get(url);
-
-      return new Promise((resolve, reject) => {
+      say(`Loading ${folder}…`);
+      await Promise.all(STATES.map((state) => new Promise((resolve) => {
         const img = new Image();
-        img.onload = () => {
-          imageCache.set(url, img);
-          resolve(img);
-        };
-        img.onerror = () => reject(new Error(`Failed to load ${url}`));
-        img.src = url;
-      });
+        img.onload = () => { if (token === loadToken) loaded.add(state); resolve(); };
+        img.onerror = () => resolve();
+        img.src = imageUrl(state);
+      })));
+      if (token !== loadToken) return;
+      say(loaded.size ? `Loaded ${loaded.size} state(s): ${[...loaded].join(', ')}` : `No PNGs found in ${folder}`);
+      render();
     }
 
-    // Preload all states for a character
-    async function preloadCharacterStates(folder) {
-      const promises = Object.entries(STATES).map(async ([state, filename]) => {
-        const url = folder ? `/characters/${encodeURIComponent(folder)}/${filename}` : `/${filename}`;
-        try {
-          await preloadImage(url);
-          imagesLoaded.add(state);
-        } catch (e) {
-          // Image doesn't exist, that's ok
-        }
-      });
-      await Promise.allSettled(promises);
-      log(`Preloaded ${imagesLoaded.size} states for ${folder || 'default'}`);
+    // Pick the best available image for what the character should be doing.
+    function render() {
+      if (!folder || loaded.size === 0) return;
+
+      const base = paused ? 'idle' : (talking ? 'talking' : 'idle');
+      const wanted = [];
+      if (!paused && EXPRESSIONS.includes(expression)) wanted.push(expression);
+      if (blinking && !paused) wanted.push(`${base}-blink`);
+      wanted.push(base, 'idle');
+
+      const state = wanted.find((s) => loaded.has(s));
+      if (!state || state === currentImage) return;
+      currentImage = state;
+      avatar.src = imageUrl(state);
+      avatar.classList.add('ready');
     }
 
-    // Choose and set the appropriate image
-    function chooseImage() {
-      if (!basePath || paused) return;
-
-      let stateName = level > THRESHOLD ? 'talking' : 'idle';
-
-      // Handle expressions
-      if (currentExpression !== 'idle') {
-        stateName = currentExpression;
-      }
-
-      // Handle blinking
-      if (isBlinking()) {
-        const blinkVariant = stateName + '-blink';
-        if (imagesLoaded.has(blinkVariant)) {
-          stateName = blinkVariant;
-        }
-      }
-
-      const url = basePath + STATES[stateName];
-
-      // Only change if different
-      if (avatar.dataset.currentState !== stateName) {
-        avatar.dataset.currentState = stateName;
-
-        // Use cached image if available
-        if (imageCache.has(url)) {
-          avatar.src = url;
-        } else {
-          // Load new image
-          avatar.classList.add('loading');
-          const img = new Image();
-          img.onload = () => {
-            imageCache.set(url, img);
-            avatar.src = url;
-            avatar.classList.remove('loading');
-            avatar.classList.add('loaded');
-          };
-          img.onerror = () => {
-            avatar.classList.remove('loading');
-            // Fallback chain
-            if (stateName.endsWith('-blink')) {
-              chooseImage(); // Try without blink
-            } else if (stateName === 'talking') {
-              avatar.src = basePath + STATES.idle;
-            } else {
-              setHint(`Missing: ${STATES[stateName]}`);
-            }
-          };
-          img.src = url;
-        }
-      }
-
-      // Update animation classes
-      updateAnimationClass(stateName);
-    }
-
-    function updateAnimationClass(stateName) {
-      // Remove all animation classes
-      avatar.classList.remove('idle', 'talking', 'expression-happy', 'expression-angry', 'expression-sad', 'expression-surprised');
-
-      if (paused) return;
-
-      if (currentExpression === 'happy') {
-        avatar.classList.add('expression-happy');
-      } else if (currentExpression === 'angry') {
-        avatar.classList.add('expression-angry');
-      } else if (currentExpression === 'sad') {
-        avatar.classList.add('expression-sad');
-      } else if (currentExpression === 'surprised') {
-        avatar.classList.add('expression-surprised');
-      } else if (level > THRESHOLD) {
-        avatar.classList.add('talking');
-      } else {
-        avatar.classList.add('idle');
-      }
-    }
-
-    // Blink logic
-    function isBlinking() {
-      return Date.now() < nextBlink && Date.now() < blinkTimer;
-    }
-
+    // Blinking runs on its own timer so it works even with the mic off.
     function scheduleBlink() {
-      const now = Date.now();
-      if (now > nextBlink) {
-        blinkTimer = now + 150; // Blink duration
-        nextBlink = now + 2000 + Math.random() * 3000; // Next blink in 2-5 seconds
-        chooseImage(); // Update immediately for blink
-        setTimeout(chooseImage, 150); // Update after blink
-      }
+      setTimeout(() => {
+        blinking = true;
+        render();
+        setTimeout(() => { blinking = false; render(); scheduleBlink(); }, 140);
+      }, 2200 + Math.random() * 3800);
     }
 
-    // Expression handling
-    function setExpression(expr) {
-      currentExpression = expr;
-      chooseImage();
-
-      // Auto-revert to idle after 2 seconds for momentary expressions
-      if (expressionTimer) clearTimeout(expressionTimer);
-      if (expr !== 'idle') {
-        expressionTimer = setTimeout(() => {
-          currentExpression = 'idle';
-          chooseImage();
-        }, 2000);
+    function setExpression(next) {
+      expression = next || 'idle';
+      react.className = '';
+      if (EXPRESSIONS.includes(expression)) {
+        void react.offsetWidth; // restart the animation if the same one repeats
+        react.className = `expr-${expression}`;
       }
+      render();
     }
 
-    // WebSocket connection
+    function setPaused(next) {
+      paused = !!next;
+      document.body.classList.toggle('paused', paused);
+      render();
+    }
+
+    // Per-frame: smooth the level and squash/bounce the character with it.
+    function frame() {
+      smooth += (level - smooth) * (level > smooth ? 0.5 : 0.15);
+
+      const wasTalking = talking;
+      talking = !paused && (talking ? smooth > TALK_OFF : smooth > TALK_ON);
+      if (talking !== wasTalking) render();
+
+      if (!paused && expression === 'idle') {
+        const k = Math.min(1, smooth);
+        react.style.transform = `translateY(${(-k * 3).toFixed(2)}%) scale(${(1 + k * 0.035).toFixed(3)}, ${(1 - k * 0.05).toFixed(3)})`;
+      } else if (!EXPRESSIONS.includes(expression)) {
+        react.style.transform = '';
+      }
+      requestAnimationFrame(frame);
+    }
+
+    function applyState(s) {
+      if (typeof s.level === 'number') level = s.level;
+      if ('paused' in s) setPaused(s.paused);
+      if ('expression' in s && s.expression !== expression) setExpression(s.expression);
+      if ('folder' in s) loadCharacter(s.folder || '');
+    }
+
+    let ws;
     function connect() {
-      const wsUrl = `ws://127.0.0.1:17843/level`;
-      log(`Connecting to ${wsUrl}...`);
-
-      ws = new WebSocket(wsUrl);
-
-      ws.onopen = () => {
-        log('Connected to ElderPNG');
-        setHint('Connected - waiting for character...');
-      };
-
+      ws = new WebSocket(`ws://${location.host}/`);
       ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-
-          if (data.type === 'character') {
-            if (data.folder !== lastFolder) {
-              lastFolder = data.folder;
-              loadCharacter(data.folder);
-            }
-          } else if (data.type === 'level') {
-            // Level: -1 = paused, 0-1 = audio level
-            paused = data.level < 0;
-            document.body.classList.toggle('paused', paused);
-
-            if (!paused) {
-              level = data.level || 0;
-            }
-
-            // Handle expressions from main app
-            if (data.expression && data.expression !== currentExpression) {
-              setExpression(data.expression);
-            }
-
-            chooseImage();
-            scheduleBlink();
-          }
-        } catch (e) {
-          console.error('WS message error:', e);
+        let msg;
+        try { msg = JSON.parse(event.data); } catch { return; }
+        switch (msg.type) {
+          case 'state': applyState(msg); break;
+          case 'level': level = msg.level; break;
+          case 'paused': setPaused(msg.paused); break;
+          case 'expression': setExpression(msg.expression); break;
+          case 'character': loadCharacter(msg.folder || ''); break;
         }
       };
-
-      ws.onclose = () => {
-        log('Disconnected, reconnecting in 1.5s...');
-        setHint('Disconnected - reconnecting...');
-        if (reconnectTimer) clearTimeout(reconnectTimer);
-        reconnectTimer = setTimeout(connect, 1500);
-      };
-
-      ws.onerror = (err) => {
-        log('WebSocket error');
-        console.error('WS error:', err);
-      };
+      ws.onclose = () => { level = 0; setTimeout(connect, 1500); };
+      ws.onerror = () => ws.close();
     }
 
-    // Load character folder
-    async function loadCharacter(folder) {
-      log(`Loading character: ${folder || 'default'}`);
-
-      if (folder) {
-        basePath = `/characters/${encodeURIComponent(folder)}/`;
-      } else {
-        basePath = '/';
-      }
-
-      imagesLoaded.clear();
-      avatar.dataset.currentState = '';
-      await preloadCharacterStates(folder);
-      chooseImage();
-
-      if (!isInitialized) {
-        isInitialized = true;
-        setHint('Ready');
-      }
-    }
-
-    // Initial load - request current character
-    async function init() {
-      try {
-        const res = await fetch('/character');
-        const data = await res.json();
-        if (data.folder) {
-          await loadCharacter(data.folder);
-        } else {
-          await loadCharacter('');
-        }
-      } catch (e) {
-        log('Failed to fetch character, using default');
-        await loadCharacter('');
-      }
-
-      // Poll for character changes
-      setInterval(async () => {
-        try {
-          const res = await fetch('/character');
-          const data = await res.json();
-          if (data.folder !== lastFolder) {
-            lastFolder = data.folder || '';
-            await loadCharacter(lastFolder);
-          }
-        } catch (e) {
-          // Ignore
-        }
-      }, 1500);
-
-      connect();
-    }
-
-    // Handle hotkey expressions from URL (for testing)
-    window.addEventListener('keydown', (e) => {
-      if (e.ctrlKey && e.shiftKey) {
-        switch (e.key) {
-          case '1': setExpression('happy'); break;
-          case '2': setExpression('angry'); break;
-          case '3': setExpression('sad'); break;
-          case '4': setExpression('surprised'); break;
-        }
-      }
-    });
-
-    // Start
-    init();
-
-    // Cleanup on unload
-    window.addEventListener('beforeunload', () => {
-      if (ws) ws.close();
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (expressionTimer) clearTimeout(expressionTimer);
-    });
+    // Show something even before the socket connects.
+    fetch('/character').then((r) => r.json()).then((d) => loadCharacter(d.folder || '')).catch(() => {});
+    connect();
+    scheduleBlink();
+    requestAnimationFrame(frame);
   </script>
 </body>
 </html>
